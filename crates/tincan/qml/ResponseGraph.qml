@@ -12,6 +12,8 @@ Item {
     //   curves include a contour, which was only measured over that range; outside it they're
     //   drawn as an extension. `sd` is the contour's SD, drawn as a ±1 SD band; beyond the range
     //   it tapers to 0 over `ease` octaves, and the band fades out over the same span.
+    //   `heard` (optional): curves of the same shape for what is actually heard, when the
+    //   curves themselves are only a preview (see heardCurves).
     property var curves: null
     // How the extension beyond a contour's measured range is drawn: "dotted" or "dashed".
     property string extensionStyle: "dotted"
@@ -25,6 +27,9 @@ Item {
     property int linkedIndex: -1
     readonly property int highlightIndex: hoverIndex >= 0 ? hoverIndex : linkedIndex
     property bool dragging: false
+    // The curves aren't what is heard (the EQ is bypassed, or in the edit window the preset
+    // is inactive): they're drawn muted.
+    property bool muted: false
 
     signal filterSelected(int index)
     signal filterMoved(int index, real frequency, real gain)
@@ -57,6 +62,7 @@ Item {
             if (curves.filters)
                 for (var j = 0; j < curves.filters.length; j++) scan(curves.filters[j]);
             scan(curves.tilt);
+            if (curves.heard) { scan(curves.heard.left); scan(curves.heard.right); }
         }
         for (var k = 0; k < filters.length; k++)
             m = Math.max(m, Math.abs(filters[k].gain));
@@ -67,6 +73,8 @@ Item {
         canvas.requestPaint();
         leftCanvas.requestPaint();
         rightCanvas.requestPaint();
+        heardLeftCanvas.requestPaint();
+        heardRightCanvas.requestPaint();
         overlay.requestPaint();
     }
 
@@ -267,6 +275,10 @@ Item {
     component ChannelCanvas: Canvas {
         // Index into root.channelColors and curve key: 0 = left, 1 = right.
         property int channel
+        // The curves drawn: root.curves, or the heard curves shown with them.
+        property var source: root.curves
+        // Whether the SD band is drawn around them.
+        property bool showBand: true
         anchors.fill: parent
         renderTarget: Canvas.Image
 
@@ -298,7 +310,7 @@ Item {
         onPaint: {
             var ctx = getContext("2d");
             ctx.reset();
-            var c = root.curves;
+            var c = source;
             if (!c || (c.same && channel === 1)) return;
             var curve = channel === 0 ? c.left : c.right;
             var color = c.same ? root.palette.text : root.channelColors[channel];
@@ -312,7 +324,7 @@ Item {
             // The contour's ±1 SD band, under the curve. Beyond the measured range the SD
             // narrows to 0 and the band fades out with it, both over `ease` octaves.
             var sd = c.sd ? (channel === 0 ? c.sd.left : c.sd.right) : null;
-            var band = !!(sd && sd.length === curve.length && c.measured);
+            var band = !!(showBand && sd && sd.length === curve.length && c.measured);
             if (band) {
                 var fs = root.frequencies, e = Math.pow(2, c.ease);
                 var x0 = root.xOf(c.measured[0] / e), x1 = root.xOf(c.measured[1] * e);
@@ -353,16 +365,33 @@ Item {
         }
     }
 
-    ChannelCanvas { id: leftCanvas; channel: 0 }
-    ChannelCanvas { id: rightCanvas; channel: 1 }
+    // With `curves.heard` (main window, EQ bypassed, contour view) the curves are a muted
+    // preview, drawn without the band, and the heard ones go on top at full strength.
+    readonly property var heardCurves: curves && curves.heard ? curves.heard : null
 
-    ShaderEffect {
+    ChannelCanvas { id: leftCanvas; channel: 0; showBand: !root.heardCurves }
+    ChannelCanvas { id: rightCanvas; channel: 1; showBand: !root.heardCurves }
+    ChannelCanvas { id: heardLeftCanvas; channel: 0; source: root.heardCurves }
+    ChannelCanvas { id: heardRightCanvas; channel: 1; source: root.heardCurves }
+
+    component ChannelBlend: ShaderEffect {
         anchors.fill: parent
+        property real multiply: root.darkTheme ? 0 : 1
+        property real muted: 0
+        Behavior on muted { NumberAnimation { duration: 75 } }
+        fragmentShader: "qrc:/qt/qml/org/tincan/shaders/channelblend.frag.qsb"
+    }
+
+    ChannelBlend {
         visible: !!root.curves
         property var leftLayer: ShaderEffectSource { sourceItem: leftCanvas; hideSource: true }
         property var rightLayer: ShaderEffectSource { sourceItem: rightCanvas; hideSource: true }
-        property real multiply: root.darkTheme ? 0 : 1
-        fragmentShader: "qrc:/qt/qml/org/tincan/shaders/channelblend.frag.qsb"
+        muted: root.muted ? 1 : 0
+    }
+    ChannelBlend {
+        visible: !!root.heardCurves
+        property var leftLayer: ShaderEffectSource { sourceItem: heardLeftCanvas; hideSource: true }
+        property var rightLayer: ShaderEffectSource { sourceItem: heardRightCanvas; hideSource: true }
     }
 
     // Channel labels and the filter dots, above the curves.

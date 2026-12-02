@@ -183,6 +183,7 @@ ApplicationWindow {
             colors: win.st.colors
             selectedIndex: win.selectedIndex
             linkedIndex: win.boxHoverIndex
+            muted: !win.st.heard
             onFilterSelected: (i) => win.selectedIndex = i
             onFilterMoved: (i, f, g) => {
                 var flt = Object.assign({}, win.st.filters[i]);

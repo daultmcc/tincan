@@ -319,7 +319,10 @@ view turns off, and TinCan says so.
   extension is drawn dotted, without a halo, so it's visibly distinct from the measured part
   and from the 0 dB line (dashed is the alternative being tried; reduced opacity was too
   close to the 0 dB line).
-- **Interpolation.** Linear in dB over log frequency onto the graph's grid (SDs too).
+- **Interpolation.** Smooth (cubic Hermite) in dB over log frequency onto the graph's grid
+  (SDs too), passing through every point. Straight segments leave a corner at each point,
+  which the smooth curve of a filter added to them turns into a scallop between points. The
+  contour isn't smoothed further: its detail is its source's to decide.
 - **Uncertainty.** When the contour has SDs and "Show uncertainty" is on (the default; one
   setting shared by every window), each ear's curve has a ±1 SD band around it (as
   in Flatiron's reports), filled flat at low opacity in the ear's color, under the curve
@@ -406,7 +409,11 @@ the preamp controls (mode and value) and headroom/clip indicators, then empty sp
 the right the pass-through toggle and A/B selector (two buttons, "A" and "B", see A/B
 comparison). Below that is the
 frequency response graph, showing the combined response of all active loaded presets
-(excluding the preamp), with separate L and R curves when they differ. These are drawn in
+(excluding the preamp), with separate L and R curves when they differ. While the EQ is
+inactive the curves are drawn muted, as in the edit window. In contour view the contour
+alone, which is then what is heard, is drawn over them at full strength, with its
+uncertainty band, and the muted curves are drawn without one, so
+toggling the EQ also compares the measurement with and without it. These are drawn in
 complementary colors (blue and orange) that blend with each other, but not with the rest of
 the graph, where they overlap: added on dark themes, where they sum to white, and multiplied
 on light themes, where they make dark grey. Each curve, including the single one when the
@@ -496,6 +503,12 @@ curves are the contour plus the combined response of every active preset in the 
 A/B list, with this preset always included in its live state, even if it isn't loaded or is
 inactive, so the graph follows the edits. The tilt line is not drawn. The selected filter's
 own curve and the dots are drawn as in normal view, against the 0 dB line, not the contour.
+
+When the preset isn't heard (it's inactive or not loaded in the current A/B list, or the EQ
+is inactive), the graph in either view still shows the response with it on, so edits still
+show, but muted: the curves and the uncertainty band are partly desaturated, so the channels
+can still be told apart (40% of the way to grey), and faded to half opacity. The grid, the
+filter curves and the dots are unchanged. Muting fades in and out over 75 ms.
 
 ## Possible future work
 

@@ -323,6 +323,7 @@ ApplicationWindow {
             Layout.minimumHeight: 180
             frequencies: JSON.parse(app.frequencies || "[]")
             curves: JSON.parse(app.mainCurves || "null")
+            muted: app.bypass
         }
 
         // The contour to show under the response, and contour view (DESIGN.md, Contours).

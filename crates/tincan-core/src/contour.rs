@@ -175,7 +175,7 @@ impl Contour {
         [curve(&self.gain[0]), curve(&self.gain[1])]
     }
 
-    /// Each ear's SD on `grid`, interpolated like the gains, if the contour has SDs. Beyond
+    /// Each ear's SD on `grid`, interpolated like the gains (and kept from dipping below 0), if the contour has SDs. Beyond
     /// the measured range, where the SD isn't known, it tapers from its end value to 0 over
     /// EASE_SPAN, with the same raised cosine the curve eases with, so a band drawn from it
     /// closes off smoothly.
@@ -188,7 +188,7 @@ impl Contour {
             grid.iter()
                 .map(|f| {
                     let xf = f.log2();
-                    interpolate(&x, s, xf.clamp(x0, x1)) * taper((x0 - xf).max(xf - x1).max(0.0))
+                    interpolate(&x, s, xf.clamp(x0, x1)).max(0.0) * taper((x0 - xf).max(xf - x1).max(0.0))
                 })
                 .collect()
         };
@@ -201,11 +201,32 @@ impl Contour {
     }
 }
 
-/// Linear interpolation of `values` at `xf`, which lies within `x` (increasing).
+/// Smooth (cubic Hermite) interpolation of `values` at `xf`, which lies within `x`
+/// (increasing). It passes through every point, with slopes from the neighbouring points
+/// (second-order differences inside, one-sided at the ends), so the curve has no corners: a
+/// filter's smooth curve added to it doesn't scallop between the points, as it does on
+/// straight segments.
 fn interpolate(x: &[f64], values: &[f64], xf: f64) -> f64 {
-    let i = x.partition_point(|&v| v <= xf).clamp(1, x.len() - 1);
-    let t = (xf - x[i - 1]) / (x[i] - x[i - 1]);
-    values[i - 1] + (values[i] - values[i - 1]) * t
+    let n = x.len();
+    let slope = |i: usize| {
+        if i == 0 {
+            (values[1] - values[0]) / (x[1] - x[0])
+        } else if i == n - 1 {
+            (values[n - 1] - values[n - 2]) / (x[n - 1] - x[n - 2])
+        } else {
+            let (h0, h1) = (x[i] - x[i - 1], x[i + 1] - x[i]);
+            (h0 * h0 * values[i + 1] - h1 * h1 * values[i - 1] + (h1 * h1 - h0 * h0) * values[i])
+                / (h0 * h1 * (h0 + h1))
+        }
+    };
+    let i = x.partition_point(|&v| v <= xf).clamp(1, n - 1);
+    let h = x[i] - x[i - 1];
+    let t = (xf - x[i - 1]) / h;
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * values[i - 1]
+        + (t3 - 2.0 * t2 + t) * h * slope(i - 1)
+        + (-2.0 * t3 + 3.0 * t2) * values[i]
+        + (t3 - t2) * h * slope(i)
 }
 
 impl Stored for Contour {
@@ -445,13 +466,21 @@ mod tests {
         assert_eq!(l, vec![0.0, -1.0, -1.0, 0.0]);
         assert_eq!(r, vec![0.0, 1.0, 1.0, 0.0]);
 
-        // SDs are interpolated in log frequency, and taper to 0 beyond the measured range.
+        // SDs are interpolated smoothly in log frequency (slopes 2 and 1 at the first two
+        // points give 2.125 midway), and taper to 0 beyond the measured range.
         let sd = Some([vec![1.0, 3.0, 3.0], vec![2.0; 3]]);
         let c = Contour::new("x".into(), vec![1000.0, 2000.0, 4000.0], [vec![0.0; 3], vec![0.0; 3]], sd).unwrap();
         let half = 4000.0 * 2f64.powf(EASE_SPAN / 2.0);
         let [l, r] = c.display_sd(&[100.0, 1000.0 * 2f64.sqrt(), 4000.0, half, 20000.0]).unwrap();
-        assert!((l[1] - 2.0).abs() < 1e-9 && l[0] == 0.0 && l[2] == 3.0 && l[4] == 0.0);
+        assert!((l[1] - 2.125).abs() < 1e-9 && l[0] == 0.0 && l[2] == 3.0 && l[4] == 0.0);
         assert!((l[3] - 1.5).abs() < 1e-9 && (r[3] - 1.0).abs() < 1e-9);
+
+        // The curve has no corner at a point: its slope is the same either side.
+        let c = Contour::new("x".into(), vec![1000.0, 2000.0, 4000.0], [vec![0.0, 2.0, 0.5], vec![0.0, 2.0, 0.5]], None).unwrap();
+        let e = 1e-6;
+        let [l, _] = c.display(&[2000.0 * 2f64.powf(-2.0 * e), 2000.0 * 2f64.powf(-e), 2000.0, 2000.0 * 2f64.powf(e), 2000.0 * 2f64.powf(2.0 * e)]);
+        let (before, after) = ((l[2] - l[0]) / (2.0 * e), (l[4] - l[2]) / (2.0 * e));
+        assert!((before - after).abs() < 1e-3, "{before} vs {after}");
 
         // An SD of 0 is accepted and weighs most, without dividing by zero.
         let sd = Some([vec![0.0, 1.0, 1.0], vec![1.0; 3]]);
@@ -460,7 +489,7 @@ mod tests {
         assert!(l[0] < -0.99 && l[0].is_finite());
         assert!(Contour::new("x".into(), vec![1.0, 2.0], [vec![0.0; 2], vec![0.0; 2]], Some([vec![-1.0; 2], vec![1.0; 2]])).is_err());
 
-        // Interpolation is linear in log frequency, and the ends ease to the held level, the
+        // Interpolation passes through the points, and the ends ease to the held level, the
         // mean of both ears over the outer third of an octave.
         let c = Contour::new(
             "x".into(),

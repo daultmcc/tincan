@@ -469,7 +469,11 @@ impl AppController {
         let headroom = s.headroom();
         let preamp = headroom.preamp_db(s.preamp_mode, s.manual_preamp_db);
         let excess = headroom.excess_db(preamp).unwrap_or(0.0);
-        let curves = self.response_curves(&s.active_filters(), s.active_tilt());
+        let mut curves = self.response_curves(&s.active_filters(), s.active_tilt());
+        // Bypassed in contour view, the contour alone is heard: shown with the muted preview.
+        if s.bypass && self.core().contours.shown().is_some() {
+            curves["heard"] = self.response_curves(&[], 0.0);
+        }
         let bypass = s.bypass;
         self.as_mut().set_preamp_db(round2(preamp));
         self.as_mut().set_excess_db(round2(excess));
@@ -628,7 +632,9 @@ impl AppController {
 
     pub fn set_global_bypass(mut self: Pin<&mut Self>, bypass: bool) {
         self.as_mut().session_mut().bypass = bypass;
-        self.changed();
+        self.as_mut().changed();
+        // Edit windows show whether their preset is heard.
+        self.refresh_editors();
     }
 
     pub fn set_preamp(mut self: Pin<&mut Self>, mode: i32, manual_db: f64) {
@@ -889,6 +895,8 @@ impl AppController {
             "name": s.name(&id).unwrap_or(&id),
             "loaded": s.is_loaded(&id),
             "active": s.is_active(&id),
+            // Whether this preset is heard; if not, the graph shows it as it would be.
+            "heard": !s.bypass && s.is_active(&id),
             "dirty": s.is_dirty(&id),
             "isNew": Session::is_new(&id),
             "tilt": tilt,
