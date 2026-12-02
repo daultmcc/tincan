@@ -320,10 +320,11 @@ view turns off, and TinCan says so.
   and from the 0 dB line (dashed is the alternative being tried; reduced opacity was too
   close to the 0 dB line).
 - **Interpolation.** Linear in dB over log frequency onto the graph's grid (SDs too).
-- **Uncertainty.** When the contour has SDs, each ear's curve has a ±1 SD band around it (as
+- **Uncertainty.** When the contour has SDs and "Show uncertainty" is on (the default; one
+  setting shared by every window), each ear's curve has a ±1 SD band around it (as
   in Flatiron's reports), filled flat at low opacity in the ear's color, under the curve
   and blended between the ears like it (so it lies over the grid and the filter curves). The
-  curve then has no halo, which together with the band blurs it. The SD isn't known beyond the measured range, so there the band narrows to nothing
+  curve then has no halo (it keeps it with uncertainty off), which together with the band blurs it. The SD isn't known beyond the measured range, so there the band narrows to nothing
   and fades out together, over the same 1/6 octave as the curve's ease. It doesn't widen the
   gain axis. Flatiron's SDs leave out each ear's overall level, so its band shows
   the uncertainty of the curve's shape, not of the balance between the ears.
@@ -366,7 +367,7 @@ The following are saved in the state file and restored on start:
 - Selected output device (by PipeWire node name).
 - Whether playing streams are moved onto TinCan.
 - Preamp mode and manual value.
-- The selected contour (by name) and whether contour view is on.
+- The selected contour (by name), whether contour view is on, and whether uncertainty is shown.
 - Window sizes and positions, where the compositor allows.
 
 Autostart is left to the user (e.g. their desktop's autostart settings) for now. `tincan
@@ -400,9 +401,10 @@ The functions of the main window are: managing presets, toggling pass-through, s
 the output device, setting the preamp, and showing the frequency response curve of the
 combined filter.
 
-The output device selection drop down, pass-through toggle, A/B selector (two buttons, "A"
-and "B", see A/B comparison), preamp controls (mode and value), and headroom/clip indicators
-are in a bar at the top of the window. Below that is the
+A bar at the top of the window has, from the left, the output device selection drop down,
+the preamp controls (mode and value) and headroom/clip indicators, then empty space, and at
+the right the pass-through toggle and A/B selector (two buttons, "A" and "B", see A/B
+comparison). Below that is the
 frequency response graph, showing the combined response of all active loaded presets
 (excluding the preamp), with separate L and R curves when they differ. These are drawn in
 complementary colors (blue and orange) that blend with each other, but not with the rest of
@@ -419,11 +421,14 @@ preset along with all the saved ones not already loaded. If the create option is
 selected, it immediately opens the new preset in an edit window, as well as loading it. The
 new preset isn't saved until the user saves it (see Saved and live state).
 
-Between the top bar and the graph is a contour row: a drop-down to select a contour (or
-none), and a switch that turns contour view on and off, greyed out while no contour is
-selected. Contour view is one setting shared by every window: switching it in the main
+Below the graph is a contour row: a drop-down to select a contour (or none), and at the
+right a "Show uncertainty" switch for the SD band (see Contours, Display), shown only in
+contour view with a contour that has SDs, then a "Show measured response" switch that turns
+contour view on and off, greyed out while no contour is selected. Contour view is one setting shared by every window: switching it in the main
 window or any edit window switches it everywhere. In contour view the main window's graph
-shows the contour curves (see Contours, Display) in place of the combined response.
+shows the contour curves (see Contours, Display) in place of the combined response. The UI
+calls contours "measurements" (the "Measurement" drop-down, "Manage measurements…"); the
+code, file format and folder keep the name contour.
 
 At the bottom of the window are a button labeled "Manage presets", which opens a modal
 where existing presets can be deleted, renamed, or opened in an edit window (without
@@ -472,8 +477,8 @@ shows at least ±6 dB, and widens in 3 dB steps as needed to fit the curves and 
 Below the graph is a scrollable list of all the filters and their parameters, arranged
 horizontally. Each filter is shown as a tall, narrow box. Its top row has the filter's
 number on a handle in its color (dragged to reorder), an on/bypassed toggle and a delete
-button. Below are a mode drop down (Bell, High shelf, Low shelf), a channel selector (L, R,
-or LR), and input boxes for frequency, gain, and Q (labelled "Sharpness (Q)"). Hovering
+button. Below are a mode drop down (Bell, High shelf, Low shelf), a channel selector (L, LR,
+or R), and input boxes for frequency, gain, and Q (labelled "Sharpness (Q)"). Hovering
 these boxes and scrolling adjusts them (see Parameter ranges and defaults for step sizes). The filters can be re-arranged by dragging, and there is a
 button to sort them by frequency. There is also a button to create a new filter, which is
 by default a stereo bell filter. Next to these buttons is an input box for the preset's
@@ -483,7 +488,8 @@ as a dashed line, and included in the cumulative curves.
 The 0 dB line is drawn bolder than the other grid lines, as the reference for dots' gains.
 Bell dots are circles; shelf dots are triangles with slightly rounded corners, pointing
 toward the shelved side (left for low shelves, right for high shelves), so filter types can
-be told apart without their curves. The edit window has the contour view switch too (see Main window).
+be told apart without their curves. The edit window has the contour view and uncertainty
+switches too (see Main window), at the right of the row under the graph.
 
 In contour view the edit window's graph is simplified to the result that is heard. The
 curves are the contour plus the combined response of every active preset in the current

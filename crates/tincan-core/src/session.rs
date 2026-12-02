@@ -160,6 +160,7 @@ impl Session {
             loaded_b: entries(&self.lists[1]),
             contour: None,
             contour_view: false,
+            hide_uncertainty: false,
             main_window: None,
             edit_window: None,
         }

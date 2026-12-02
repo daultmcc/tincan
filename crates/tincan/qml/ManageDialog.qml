@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 
-// "Manage presets" and "Manage contours": delete, rename, import and export, and for presets
+// "Manage presets" and "Manage measurements": delete, rename, import and export, and for presets
 // edit (DESIGN.md, Main window).
 Dialog {
     id: root
@@ -12,19 +12,20 @@ Dialog {
     // "preset" or "contour".
     property string kind: "preset"
     readonly property bool isPreset: kind === "preset"
-    readonly property string kindTitle: isPreset ? "Preset" : "Contour"
+    // What the user sees the kind called.
+    readonly property string noun: isPreset ? "preset" : "measurement"
+    readonly property string kindTitle: isPreset ? "Preset" : "Measurement"
     property var items: JSON.parse(isPreset ? app.presets : app.contours)
     property int current: -1
     readonly property var currentItem: current >= 0 && current < items.length ? items[current] : null
     // Import waiting on a name decision.
     property string pendingImport: ""
 
-    title: "Manage " + kind + "s"
+    title: "Manage " + noun + "s"
     modal: true
     width: Math.min(560, parent ? parent.width - 40 : 560)
     height: Math.min(520, parent ? parent.height - 40 : 520)
     anchors.centerIn: parent
-    standardButtons: Dialog.Close
 
     onItemsChanged: if (current >= items.length) current = items.length - 1
 
@@ -58,12 +59,15 @@ Dialog {
                 clip: true
                 model: root.items
                 currentIndex: root.current
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { id: listScroll }
+                // Row width: clear of the scroll bar while it's showing.
+                readonly property real rowWidth:
+                    width - (contentHeight > height ? listScroll.implicitWidth + 4 : 0)
 
                 delegate: ItemDelegate {
                     required property var modelData
                     required property int index
-                    width: list.width
+                    width: list.rowWidth
                     highlighted: index === root.current
                     text: modelData.name + (modelData.loaded ? "   (loaded)" : modelData.selected ? "   (selected)" : "")
                     onClicked: root.current = index
@@ -73,7 +77,7 @@ Dialog {
                 Label {
                     anchors.centerIn: parent
                     visible: root.items.length === 0
-                    text: root.isPreset ? "No saved presets" : "No contours. Import a measurement, or export one from Flatiron."
+                    text: root.isPreset ? "No saved presets" : "No measurements. Import one, or export one from Flatiron."
                     opacity: 0.6
                 }
             }
@@ -116,7 +120,7 @@ Dialog {
     Dialog {
         id: renameDialog
         width: 360
-        title: "Rename " + root.kind
+        title: "Rename " + root.noun
         modal: true
         anchors.centerIn: parent
         standardButtons: Dialog.Ok | Dialog.Cancel
@@ -134,7 +138,7 @@ Dialog {
     Dialog {
         id: deleteDialog
         width: 420
-        title: "Delete " + root.kind
+        title: "Delete " + root.noun
         modal: true
         anchors.centerIn: parent
         standardButtons: Dialog.Yes | Dialog.No
@@ -146,7 +150,7 @@ Dialog {
                 if (!p) return "";
                 var s = "Delete “" + p.name + "”? This can't be undone.";
                 if (p.selected)
-                    s += "\n\nIt's the selected contour; contour view will turn off.";
+                    s += "\n\nIt's the selected measurement; the measured response will be hidden.";
                 else if (p.loaded && p.editing)
                     s += "\n\nIt will be unloaded and its edit window closed.";
                 else if (p.loaded)
@@ -172,7 +176,7 @@ Dialog {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "A " + root.kind + " named “" + conflictDialog.existing + "” already exists. Import it under another name, or replace the existing one?"
+                text: "A " + root.noun + " named “" + conflictDialog.existing + "” already exists. Import it under another name, or replace the existing one?"
             }
             TextField {
                 id: conflictName
@@ -211,19 +215,19 @@ Dialog {
 
     FileDialog {
         id: importFileDialog
-        title: "Import " + root.kind
+        title: "Import " + root.noun
         fileMode: FileDialog.OpenFile
         nameFilters: root.isPreset ? ["TinCan presets (*.toml)", "All files (*)"]
-                                   : ["Contours (*.toml *.csv *.txt)", "All files (*)"]
+                                   : ["Measurements (*.toml *.csv *.txt)", "All files (*)"]
         onAccepted: root.doImport(selectedFile.toString(), "", false)
     }
 
     FileDialog {
         id: exportFileDialog
-        title: "Export " + root.kind
+        title: "Export " + root.noun
         fileMode: FileDialog.SaveFile
         defaultSuffix: "toml"
-        nameFilters: [root.isPreset ? "TinCan presets (*.toml)" : "TinCan contours (*.toml)"]
+        nameFilters: [root.isPreset ? "TinCan presets (*.toml)" : "TinCan measurements (*.toml)"]
         onAccepted: root.isPreset ? root.app.exportPreset(root.currentItem.id, selectedFile.toString())
                                   : root.app.exportContour(root.currentItem.id, selectedFile.toString())
     }

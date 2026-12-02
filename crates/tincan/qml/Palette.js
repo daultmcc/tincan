@@ -21,7 +21,7 @@ function channelColors(dark) {
 
 var kinds = ["bell", "high_shelf", "low_shelf"];
 var kindLabels = ["Bell", "High shelf", "Low shelf"];
-var channels = ["L", "R", "LR"];
+var channels = ["L", "LR", "R"];
 
 function defaultQ(kind) {
     return kind === "bell" ? 1.0 : 0.7071;

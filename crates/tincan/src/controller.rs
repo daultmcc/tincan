@@ -49,6 +49,10 @@ pub mod qobject {
         #[qproperty(QString, contour_id)]
         /// Whether graphs show the selected contour plus the response (DESIGN.md, Contours).
         #[qproperty(bool, contour_view)]
+        /// Whether a contour's ±1 SD band is drawn in contour view.
+        #[qproperty(bool, show_uncertainty)]
+        /// Whether the selected contour has SDs to show.
+        #[qproperty(bool, contour_has_sd)]
         #[qproperty(QString, frequencies)]
         #[qproperty(i32, sample_rate)]
         #[qproperty(bool, start_hidden)]
@@ -112,6 +116,8 @@ pub mod qobject {
         fn select_contour(self: Pin<&mut AppController>, id: &QString);
         #[qinvokable]
         fn enable_contour_view(self: Pin<&mut AppController>, on: bool);
+        #[qinvokable]
+        fn enable_uncertainty(self: Pin<&mut AppController>, on: bool);
         #[qinvokable]
         fn rename_contour(self: Pin<&mut AppController>, id: &QString, name: &QString) -> QString;
         #[qinvokable]
@@ -223,6 +229,8 @@ pub struct AppControllerRust {
     contours: QString,
     contour_id: QString,
     contour_view: bool,
+    show_uncertainty: bool,
+    contour_has_sd: bool,
     frequencies: QString,
     sample_rate: i32,
     start_hidden: bool,
@@ -302,6 +310,7 @@ impl AppController {
         self.as_mut().set_main_height(mh);
         self.as_mut().set_edit_width(ew);
         self.as_mut().set_edit_height(eh);
+        self.as_mut().set_show_uncertainty(!state.hide_uncertainty);
         self.as_mut().set_start_hidden(options.hidden);
         self.as_mut().set_move_streams(move_streams && !options.no_route);
         self.as_mut().set_move_streams_editable(!options.move_streams && !options.no_route);
@@ -314,7 +323,7 @@ impl AppController {
             self.as_mut().error(format!("Couldn't load preset \"{id}\": {e}"));
         }
         if let (Some(id), Some(e)) = (&state.contour, contour_error) {
-            self.as_mut().error(format!("Couldn't load contour \"{id}\": {e}"));
+            self.as_mut().error(format!("Couldn't load measurement \"{id}\": {e}"));
         }
 
         let thread = self.qt_thread();
@@ -440,7 +449,7 @@ impl AppController {
             self.as_mut().refresh_contours();
         }
         if let Some(name) = changes.removed {
-            self.as_mut().error(format!("\"{name}\" was deleted from the contours folder, so contour view is off."));
+            self.as_mut().error(format!("\"{name}\" was deleted, so the measured response is hidden."));
         }
         if let Some((name, e)) = changes.error {
             self.error(format!(
@@ -486,7 +495,9 @@ impl AppController {
             right.iter_mut().zip(cr).for_each(|(v, c)| *v += c);
             let (lo, hi) = contour.range();
             measured = json!([lo, hi]);
-            sd = contour.display_sd(&grid);
+            if *self.show_uncertainty() {
+                sd = contour.display_sd(&grid);
+            }
         }
         let same = left == right && sd.as_ref().is_none_or(|[l, r]| l == r);
         let sd = sd.map_or(Value::Null, |[l, r]| json!({ "left": curve(l), "right": curve(r) }));
@@ -512,12 +523,14 @@ impl AppController {
         let list: Vec<Value> =
             all.iter().map(|(id, c)| json!({ "id": id, "name": c.name, "selected": *id == selected })).collect();
         let view = lib.view();
+        let has_sd = lib.selected().is_some_and(|(_, c)| c.sd.is_some());
         self.as_mut().set_contours(qs(Value::from(list).to_string()));
         self.as_mut().set_contour_id(qs(selected));
         self.as_mut().set_contour_view(view);
+        self.as_mut().set_contour_has_sd(has_sd);
     }
 
-    /// After a change to the selected contour or contour view.
+    /// After a change to the selected contour, contour view or showing uncertainty.
     fn contour_settings_changed(mut self: Pin<&mut Self>) {
         self.as_mut().refresh_contours();
         self.as_mut().apply();
@@ -567,6 +580,7 @@ impl AppController {
         let contours = &self.core().contours;
         state.contour = contours.selected().map(|(id, _)| id.to_string());
         state.contour_view = contours.view();
+        state.hide_uncertainty = !*self.show_uncertainty();
         let size = |w: i32, h: i32| (w > 0 && h > 0).then_some(WindowSize { width: w, height: h });
         state.main_window = size(*self.main_width(), *self.main_height());
         state.edit_window = size(*self.edit_width(), *self.edit_height());
@@ -748,13 +762,18 @@ impl AppController {
         let id = id.to_string();
         let id = (!id.is_empty()).then_some(id);
         if let Err(e) = self.as_mut().core_mut().contours.select(id.as_deref()) {
-            self.as_mut().error(format!("Couldn't load contour: {e}"));
+            self.as_mut().error(format!("Couldn't load measurement: {e}"));
         }
         self.contour_settings_changed();
     }
 
     pub fn enable_contour_view(mut self: Pin<&mut Self>, on: bool) {
         self.as_mut().core_mut().contours.set_view(on);
+        self.contour_settings_changed();
+    }
+
+    pub fn enable_uncertainty(mut self: Pin<&mut Self>, on: bool) {
+        self.as_mut().set_show_uncertainty(on);
         self.contour_settings_changed();
     }
 

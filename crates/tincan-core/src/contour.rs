@@ -209,7 +209,7 @@ fn interpolate(x: &[f64], values: &[f64], xf: f64) -> f64 {
 }
 
 impl Stored for Contour {
-    const KIND: &'static str = "contour";
+    const KIND: &'static str = "measurement";
 
     fn parse(text: &str) -> Result<Contour, StoreError> {
         check_format(Self::KIND, text, FORMAT_VERSION)?;

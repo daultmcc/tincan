@@ -224,6 +224,56 @@ ApplicationWindow {
 
             ToolSeparator {}
 
+            Label { text: "Preamp" }
+            ComboBox {
+                id: modeBox
+                model: ["Match bypass", "Safe", "Manual"]
+                currentIndex: app.preampMode
+                onActivated: (i) => app.setPreamp(i, i === 2 ? app.preampDb : app.manualPreampDb)
+                ToolTip.visible: hovered
+                ToolTip.delay: 800
+                ToolTip.text: ["Overall level matches pass-through, for fair A/B comparisons",
+                               "Never pushes a full-scale signal above full scale",
+                               "A fixed preamp"][currentIndex]
+            }
+            NumberField {
+                // Fixed: as a layout with a filling field it would otherwise take spare room.
+                Layout.fillWidth: false
+                Layout.preferredWidth: 90
+                Layout.minimumWidth: 90
+                kind: "gain"
+                unit: "dB"
+                value: app.preampMode === 2 ? app.manualPreampDb : app.preampDb
+                readOnly: app.preampMode !== 2
+                onEdited: (v) => app.setPreamp(2, v)
+            }
+
+            Button {
+                visible: app.excessDb > 0
+                flat: true
+                text: "⚠ +" + app.excessDb.toFixed(1) + " dB, may clip"
+                palette.buttonText: "#d08000"
+                ToolTip.visible: hovered
+                ToolTip.text: "Switch the preamp to safe mode"
+                onClicked: app.setPreamp(1, app.manualPreampDb)
+            }
+            Rectangle {
+                visible: app.clipping
+                color: "#e0645a"
+                radius: 3
+                implicitWidth: clipLabel.implicitWidth + 12
+                implicitHeight: clipLabel.implicitHeight + 6
+                Label {
+                    id: clipLabel
+                    anchors.centerIn: parent
+                    text: "CLIP"
+                    color: "white"
+                    font.bold: true
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
             StateSwitch {
                 labels: ["EQ active", "EQ inactive"]
                 text: app.bypass ? "EQ inactive" : "EQ active"
@@ -258,56 +308,6 @@ ApplicationWindow {
                     }
                 }
             }
-
-            ToolSeparator {}
-
-            Label { text: "Preamp" }
-            ComboBox {
-                id: modeBox
-                model: ["Match bypass", "Safe", "Manual"]
-                currentIndex: app.preampMode
-                onActivated: (i) => app.setPreamp(i, i === 2 ? app.preampDb : app.manualPreampDb)
-                ToolTip.visible: hovered
-                ToolTip.delay: 800
-                ToolTip.text: ["Overall level matches pass-through, for fair A/B comparisons",
-                               "Never pushes a full-scale signal above full scale",
-                               "A fixed preamp"][currentIndex]
-            }
-            NumberField {
-                Layout.preferredWidth: 90
-                Layout.minimumWidth: 90
-                kind: "gain"
-                unit: "dB"
-                value: app.preampMode === 2 ? app.manualPreampDb : app.preampDb
-                readOnly: app.preampMode !== 2
-                onEdited: (v) => app.setPreamp(2, v)
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Button {
-                visible: app.excessDb > 0
-                flat: true
-                text: "⚠ +" + app.excessDb.toFixed(1) + " dB, may clip"
-                palette.buttonText: "#d08000"
-                ToolTip.visible: hovered
-                ToolTip.text: "Switch the preamp to safe mode"
-                onClicked: app.setPreamp(1, app.manualPreampDb)
-            }
-            Rectangle {
-                visible: app.clipping
-                color: "#e0645a"
-                radius: 3
-                implicitWidth: clipLabel.implicitWidth + 12
-                implicitHeight: clipLabel.implicitHeight + 6
-                Label {
-                    id: clipLabel
-                    anchors.centerIn: parent
-                    text: "CLIP"
-                    color: "white"
-                    font.bold: true
-                }
-            }
         }
     }
 
@@ -317,11 +317,19 @@ ApplicationWindow {
         anchors.margins: 8
         spacing: 8
 
+        ResponseGraph {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 180
+            frequencies: JSON.parse(app.frequencies || "[]")
+            curves: JSON.parse(app.mainCurves || "null")
+        }
+
         // The contour to show under the response, and contour view (DESIGN.md, Contours).
         RowLayout {
             Layout.fillWidth: true
             spacing: 10
-            Label { text: "Contour" }
+            Label { text: "Measurement" }
             ComboBox {
                 id: contourBox
                 Layout.fillWidth: true
@@ -336,19 +344,12 @@ ApplicationWindow {
                 }
                 onActivated: (i) => app.selectContour(model[i].id)
                 ToolTip.visible: hovered && main.contours.length === 0
-                ToolTip.text: "No contours yet: import one with “Manage contours…”, or export one from Flatiron"
+                ToolTip.text: "No measurements yet: import one with “Manage measurements…”, or export one from Flatiron"
             }
-            ContourViewSwitch { app: app }
             Item { Layout.fillWidth: true }
+            MeasuredViewSwitches { app: app }
         }
 
-        ResponseGraph {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumHeight: 180
-            frequencies: JSON.parse(app.frequencies || "[]")
-            curves: JSON.parse(app.mainCurves || "null")
-        }
 
         RowLayout {
             Layout.fillWidth: true
@@ -363,6 +364,10 @@ ApplicationWindow {
                 onClicked: addMenu.popup(addButton, 0, addButton.height)
                 Menu {
                     id: addMenu
+                    // Qt bug workaround: once the separator below scrolls far enough out of view,
+                    // the list mispositions and jumps back to the top. Keeping every item laid
+                    // out avoids it (the menu has at most one item per saved preset).
+                    Component.onCompleted: if (contentItem instanceof ListView) contentItem.cacheBuffer = 100000
                     MenuItem {
                         text: "New preset"
                         onTriggered: app.createPreset()
@@ -392,12 +397,15 @@ ApplicationWindow {
                 anchors.fill: parent
                 clip: true
                 model: main.loadedPresets
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { id: loadedScroll }
+                // Row width: clear of the scroll bar while it's showing.
+                readonly property real rowWidth:
+                    width - (contentHeight > height ? loadedScroll.implicitWidth + 4 : 0)
 
                 delegate: ItemDelegate {
                     id: row
                     required property var modelData
-                    width: loadedList.width
+                    width: loadedList.rowWidth
                     onDoubleClicked: app.openEditor(modelData.id)
                     ToolTip.visible: hovered
                     ToolTip.delay: 1000
@@ -440,7 +448,7 @@ ApplicationWindow {
                 onClicked: manageDialog.open()
             }
             Button {
-                text: "Manage contours…"
+                text: "Manage measurements…"
                 onClicked: contourDialog.open()
             }
             CheckBox {

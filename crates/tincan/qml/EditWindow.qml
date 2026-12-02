@@ -136,7 +136,6 @@ ApplicationWindow {
                     Keys.onEscapePressed: { cancelled = true; focus = false; visible = false; cancelled = false; }
                 }
             }
-            ContourViewSwitch { app: win.app }
             StateSwitch {
                 labels: ["Active", "Inactive", "Not loaded"]
                 text: !win.st.loaded ? "Not loaded" : win.st.active ? "Active" : "Inactive"
@@ -221,19 +220,15 @@ ApplicationWindow {
                 ToolTip.text: "A constant slope across the whole band, leaving 1 kHz unchanged. Negative is darker."
             }
             NumberField {
+                // Fixed: as a layout with a filling field it would otherwise take spare room.
+                Layout.fillWidth: false
                 kind: "tilt"
                 unit: "dB/oct"
                 value: win.st.tilt
                 onEdited: (v) => app.setTilt(win.presetId, v)
             }
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
-                opacity: 0.6
-                font.pixelSize: 11
-                text: "Double-click the graph to add a filter. Drag dots to move, scroll to change Q, Delete to remove."
-                elide: Text.ElideRight
-            }
+            Item { Layout.fillWidth: true }
+            MeasuredViewSwitches { app: win.app }
         }
 
         ListView {
@@ -246,7 +241,10 @@ ApplicationWindow {
             model: win.st.filters.length
             boundsBehavior: Flickable.StopAtBounds
             interactive: false
-            ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.horizontal: ScrollBar { id: filterScroll; policy: ScrollBar.AsNeeded }
+            // Height of the boxes: clear of the scroll bar (and any separator line it draws),
+            // whether or not it's showing, so the boxes don't resize when it appears.
+            readonly property real boxHeight: height - filterScroll.implicitHeight - 8
 
             WheelHandler {
                 // Scrolling over empty space scrolls the list; over a field it adjusts the field.
@@ -261,7 +259,7 @@ ApplicationWindow {
 
             delegate: FilterBox {
                 required property int modelData
-                height: filterList.height - 14
+                height: filterList.boxHeight
                 index: modelData
                 colorIndex: win.st.colors[modelData] !== undefined ? win.st.colors[modelData] : modelData
                 filter: win.st.filters[modelData] || filter
@@ -294,7 +292,7 @@ ApplicationWindow {
                 visible: win.dropIndex >= 0
                 parent: filterList.contentItem
                 width: 3
-                height: filterList.height - 14
+                height: filterList.boxHeight
                 color: win.palette.highlight
                 x: (win.dropIndex + (win.dropIndex > win.dragFrom ? 1 : 0)) * (150 + filterList.spacing) - filterList.spacing / 2 - 1
             }

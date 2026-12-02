@@ -67,6 +67,8 @@ pub struct AppState {
     pub contour: Option<String>,
     /// Whether graphs show the contour plus the response (DESIGN.md, Contours).
     pub contour_view: bool,
+    /// Whether contour view leaves out the contour's ±1 SD band.
+    pub hide_uncertainty: bool,
     pub main_window: Option<WindowSize>,
     pub edit_window: Option<WindowSize>,
 }
@@ -129,6 +131,7 @@ mod tests {
             loaded_b: vec![LoadedEntry { id: "b".into(), active: true }],
             contour: Some("sundara".into()),
             contour_view: true,
+            hide_uncertainty: true,
             main_window: Some(WindowSize { width: 900, height: 700 }),
             edit_window: None,
         };

@@ -15,7 +15,8 @@ fn main() {
         "qml/NumberField.qml",
         "qml/ManageDialog.qml",
         "qml/StateSwitch.qml",
-        "qml/ContourViewSwitch.qml",
+        "qml/LabeledSwitch.qml",
+        "qml/MeasuredViewSwitches.qml",
     ]))
     .qt_module("Gui")
     .qt_module("Qml")
