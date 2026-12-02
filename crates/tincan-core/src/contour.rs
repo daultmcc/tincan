@@ -11,7 +11,7 @@ pub const FORMAT_VERSION: u32 = 1;
 const HOLD_SPAN: f64 = 1.0 / 3.0;
 /// Width over which the curve eases from its last measured point to the held level, in
 /// octaves.
-const EASE_SPAN: f64 = 1.0 / 6.0;
+pub const EASE_SPAN: f64 = 1.0 / 6.0;
 /// Smallest SD used for weighting, in dB, so an SD of 0 doesn't divide by zero.
 const MIN_SD: f64 = 0.01;
 
@@ -167,9 +167,7 @@ impl Contour {
                     } else if xf >= x1 {
                         ease(g[n - 1] - offset, high_hold, xf - x1)
                     } else {
-                        let i = x.partition_point(|&v| v <= xf);
-                        let t = (xf - x[i - 1]) / (x[i] - x[i - 1]);
-                        g[i - 1] + (g[i] - g[i - 1]) * t - offset
+                        interpolate(&x, g, xf) - offset
                     }
                 })
                 .collect()
@@ -177,10 +175,37 @@ impl Contour {
         [curve(&self.gain[0]), curve(&self.gain[1])]
     }
 
+    /// Each ear's SD on `grid`, interpolated like the gains, if the contour has SDs. Beyond
+    /// the measured range, where the SD isn't known, it tapers from its end value to 0 over
+    /// EASE_SPAN, with the same raised cosine the curve eases with, so a band drawn from it
+    /// closes off smoothly.
+    pub fn display_sd(&self, grid: &[f64]) -> Option<[Vec<f64>; 2]> {
+        let sd = self.sd.as_ref()?;
+        let x: Vec<f64> = self.frequency.iter().map(|f| f.log2()).collect();
+        let (x0, x1) = (x[0], x[x.len() - 1]);
+        let taper = |beyond: f64| (1.0 + (std::f64::consts::PI * (beyond / EASE_SPAN).min(1.0)).cos()) / 2.0;
+        let curve = |s: &[f64]| {
+            grid.iter()
+                .map(|f| {
+                    let xf = f.log2();
+                    interpolate(&x, s, xf.clamp(x0, x1)) * taper((x0 - xf).max(xf - x1).max(0.0))
+                })
+                .collect()
+        };
+        Some([curve(&sd[0]), curve(&sd[1])])
+    }
+
     /// The measured range, in Hz.
     pub fn range(&self) -> (f64, f64) {
         (self.frequency[0], self.frequency[self.frequency.len() - 1])
     }
+}
+
+/// Linear interpolation of `values` at `xf`, which lies within `x` (increasing).
+fn interpolate(x: &[f64], values: &[f64], xf: f64) -> f64 {
+    let i = x.partition_point(|&v| v <= xf).clamp(1, x.len() - 1);
+    let t = (xf - x[i - 1]) / (x[i] - x[i - 1]);
+    values[i - 1] + (values[i] - values[i - 1]) * t
 }
 
 impl Stored for Contour {
@@ -419,6 +444,14 @@ mod tests {
         let [l, r] = c.display(&[100.0, 1000.0, 3000.0, 20000.0]);
         assert_eq!(l, vec![0.0, -1.0, -1.0, 0.0]);
         assert_eq!(r, vec![0.0, 1.0, 1.0, 0.0]);
+
+        // SDs are interpolated in log frequency, and taper to 0 beyond the measured range.
+        let sd = Some([vec![1.0, 3.0, 3.0], vec![2.0; 3]]);
+        let c = Contour::new("x".into(), vec![1000.0, 2000.0, 4000.0], [vec![0.0; 3], vec![0.0; 3]], sd).unwrap();
+        let half = 4000.0 * 2f64.powf(EASE_SPAN / 2.0);
+        let [l, r] = c.display_sd(&[100.0, 1000.0 * 2f64.sqrt(), 4000.0, half, 20000.0]).unwrap();
+        assert!((l[1] - 2.0).abs() < 1e-9 && l[0] == 0.0 && l[2] == 3.0 && l[4] == 0.0);
+        assert!((l[3] - 1.5).abs() < 1e-9 && (r[3] - 1.0).abs() < 1e-9);
 
         // An SD of 0 is accepted and weighs most, without dividing by zero.
         let sd = Some([vec![0.0, 1.0, 1.0], vec![1.0; 3]]);

@@ -8,8 +8,10 @@ Item {
 
     property var frequencies: []
     // { same, left, right, filters: [curve per filter] (optional), tilt: curve (optional),
-    //   measured: [lo, hi] (optional) }. With `measured`, the curves include a contour, which
-    //   was only measured over that range; outside it they're drawn as an extension.
+    //   measured: [lo, hi] (optional), sd: { left, right } (optional) }. With `measured`, the
+    //   curves include a contour, which was only measured over that range; outside it they're
+    //   drawn as an extension. `sd` is the contour's SD, drawn as a ±1 SD band; beyond the range
+    //   it tapers to 0 over `ease` octaves, and the band fades out over the same span.
     property var curves: null
     // How the extension beyond a contour's measured range is drawn: "dotted" or "dashed".
     property string extensionStyle: "dotted"
@@ -269,6 +271,8 @@ Item {
         renderTarget: Canvas.Image
 
         readonly property real lineWidth: 2.5
+        // Opacity of the ±1 SD band around a contour.
+        readonly property real bandOpacity: 0.2
         // The halo's opacity falls off as a Gaussian of the distance from the line's edge:
         // haloOpacity at the edge, with standard deviation haloSigma in pixels. It is drawn out
         // to 3 sigma (about 1% of the peak), in haloSteps strokes.
@@ -298,15 +302,41 @@ Item {
             if (!c || (c.same && channel === 1)) return;
             var curve = channel === 0 ? c.left : c.right;
             var color = c.same ? root.palette.text : root.channelColors[channel];
-            // The measured part has a halo; the extension beyond a contour's measured range is
+            // The measured part has a halo, unless an SD band is drawn around it (the two
+            // together blur the curve); the extension beyond a contour's measured range is
             // drawn without one, dotted or dashed, so it reads as less certain and apart from
             // the 0 dB line.
             var m = root.measuredIndices(), last = curve.length - 1;
             ctx.save();
             root.clipToPlot(ctx);
-            for (var k = haloSteps; k >= 1; k--)
-                root.plotCurve(ctx, curve, Qt.alpha(color, haloAlphas[k - 1]),
-                               lineWidth + 2 * haloReach * k / haloSteps, m[0], m[1]);
+            // The contour's ±1 SD band, under the curve. Beyond the measured range the SD
+            // narrows to 0 and the band fades out with it, both over `ease` octaves.
+            var sd = c.sd ? (channel === 0 ? c.sd.left : c.sd.right) : null;
+            var band = !!(sd && sd.length === curve.length && c.measured);
+            if (band) {
+                var fs = root.frequencies, e = Math.pow(2, c.ease);
+                var x0 = root.xOf(c.measured[0] / e), x1 = root.xOf(c.measured[1] * e);
+                var fade = ctx.createLinearGradient(x0, 0, x1, 0);
+                var edge = (root.xOf(c.measured[0]) - x0) / (x1 - x0);
+                for (var s = 0; s <= 8; s++) {
+                    // Opacity follows the same raised cosine as the SD's taper.
+                    var a = Qt.alpha(color, bandOpacity * (1 - Math.cos(Math.PI * s / 8)) / 2);
+                    fade.addColorStop(edge * s / 8, a);
+                    fade.addColorStop(1 - edge * s / 8, a);
+                }
+                ctx.fillStyle = fade;
+                ctx.beginPath();
+                for (var i = 0; i < fs.length; i++)
+                    ctx.lineTo(root.xOf(fs[i]), root.yOf(root.clampOver(curve[i] + sd[i])));
+                for (i = fs.length - 1; i >= 0; i--)
+                    ctx.lineTo(root.xOf(fs[i]), root.yOf(root.clampOver(curve[i] - sd[i])));
+                ctx.closePath();
+                ctx.fill();
+            }
+            if (!band)
+                for (var k = haloSteps; k >= 1; k--)
+                    root.plotCurve(ctx, curve, Qt.alpha(color, haloAlphas[k - 1]),
+                                   lineWidth + 2 * haloReach * k / haloSteps, m[0], m[1]);
             root.plotCurve(ctx, curve, color, lineWidth, m[0], m[1]);
             if (m[0] > 0 || m[1] < last) {
                 if (root.extensionStyle === "dashed") {

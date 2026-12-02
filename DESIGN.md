@@ -284,8 +284,8 @@ right_sd = [...]                   # (0 or more)
 ```
 
 A single `gain = [...]` (and `sd = [...]`) may replace `left` and `right` when both ears are
-the same. The SDs are stored for a future uncertainty band (see Possible future work) and
-used now only to weight the extension level (an SD of 0 counts as 0.01 dB there). Unknown keys and tables (such as the
+the same. The SDs are drawn as an uncertainty band (see Display) and weight the
+extension level (an SD of 0 counts as 0.01 dB there). Unknown keys and tables (such as the
 `[flatiron]` provenance table Flatiron writes) are preserved when TinCan rewrites the file,
 e.g. on rename, and otherwise ignored; a newer `format` is refused with an explanation.
 
@@ -319,7 +319,14 @@ view turns off, and TinCan says so.
   extension is drawn dotted, without a halo, so it's visibly distinct from the measured part
   and from the 0 dB line (dashed is the alternative being tried; reduced opacity was too
   close to the 0 dB line).
-- **Interpolation.** Linear in dB over log frequency onto the graph's grid.
+- **Interpolation.** Linear in dB over log frequency onto the graph's grid (SDs too).
+- **Uncertainty.** When the contour has SDs, each ear's curve has a ±1 SD band around it (as
+  in Flatiron's reports), filled flat at low opacity in the ear's color, under the curve
+  and blended between the ears like it (so it lies over the grid and the filter curves). The
+  curve then has no halo, which together with the band blurs it. The SD isn't known beyond the measured range, so there the band narrows to nothing
+  and fades out together, over the same 1/6 octave as the curve's ease. It doesn't widen the
+  gain axis. Flatiron's SDs leave out each ear's overall level, so its band shows
+  the uncertainty of the curve's shape, not of the balance between the ears.
 - **Curves.** In contour view each ear's curve is contour + combined filter response for that
   ear (tilt included, preamp excluded). These are drawn like the normal response curves:
   blended L/R colours with halos, merged when they coincide (rare with a measured contour).
@@ -492,9 +499,6 @@ own curve and the dots are drawn as in normal view, against the 0 dB line, not t
 - A perceptual loudness model for match-bypass mode.
 - Overlaying the other loaded presets' combined response in the edit window.
 - Curve presets (see below).
-- A contour's uncertainty drawn as a band around its curve, from the stored SDs. Flatiron's
-  SDs leave out each ear's overall level, so such a band would show the uncertainty of the
-  curve's shape, not of the balance between the ears.
 - Target curves and preference bounds drawn over a contour (preferred deviations from the
   contour's own target, e.g. a preferred tilt or bass shelf), as on GraphWorks. Where usable
   bounds would come from is an open question.

@@ -479,15 +479,21 @@ impl AppController {
         let rate = self.core().session.sample_rate();
         let mut left = channel_response(filters, tilt, 0, &grid, rate);
         let mut right = channel_response(filters, tilt, 1, &grid, rate);
-        let mut measured = Value::Null;
+        let (mut measured, mut sd) = (Value::Null, None);
         if let Some(contour) = self.core().contours.shown() {
             let [cl, cr] = contour.display(&grid);
             left.iter_mut().zip(cl).for_each(|(v, c)| *v += c);
             right.iter_mut().zip(cr).for_each(|(v, c)| *v += c);
             let (lo, hi) = contour.range();
             measured = json!([lo, hi]);
+            sd = contour.display_sd(&grid);
         }
-        json!({ "same": left == right, "left": curve(left), "right": curve(right), "measured": measured })
+        let same = left == right && sd.as_ref().is_none_or(|[l, r]| l == r);
+        let sd = sd.map_or(Value::Null, |[l, r]| json!({ "left": curve(l), "right": curve(r) }));
+        json!({
+            "same": same, "left": curve(left), "right": curve(right),
+            "measured": measured, "ease": tincan_core::contour::EASE_SPAN, "sd": sd,
+        })
     }
 
     /// Ask every edit window to refresh.
