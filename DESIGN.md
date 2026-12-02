@@ -34,16 +34,29 @@ written in Rust, but if the ecosystem is deemed suboptimal for this project othe
 language options can be considered. The intended stack is Rust with a QML UI via
 cxx-qt, and `pipewire-rs` for audio.
 
-As noted above, it is currently a Linux application, but where possible architectural
-decisions should be made with the possibility of a future macOS version in mind. In
-particular the code is split into three layers:
+As noted above, it is currently a Linux application, but a macOS version is planned (see
+Porting to macOS), and architectural decisions should keep it in mind. The code is a Cargo
+workspace of three crates, one per layer:
 
-- **Core**: filter math, DSP processing, frequency response calculation, preset model and
-  file format. No dependency on Qt or PipeWire.
-- **Audio backend**: the PipeWire sink, routing and device handling, behind an interface
-  that a future CoreAudio backend could implement. (A system-wide EQ on macOS needs a
-  virtual audio device, which is substantially more work than the PipeWire backend.)
-- **UI**: Qt/QML windows and the tray element.
+- **Core** (`tincan-core`): filter math, DSP processing, frequency response calculation,
+  presets, contours and their file formats, the application model (`Session`: loaded lists,
+  edit sessions, saved and live state, files changed on disk), the state file and storage
+  locations. No dependency on Qt or PipeWire. Portable apart from the storage locations,
+  which are chosen per platform.
+- **Audio backend** (`tincan-audio`): one `Backend` type with the same interface on every
+  platform (start with a config and the initial EQ; set parameters, output device and
+  stream moving; take the clip flag; shut down; events for devices, output, sample rate and
+  errors). Its shared half is the realtime `Engine`, which takes EQ parameters from the UI
+  through a lock-free triple buffer, follows the sample rate, runs the DSP and flags
+  clipping; a platform backend only moves non-interleaved stereo `f32` buffers through it.
+  The platform half is chosen at compile time: PipeWire on Linux, and a stub elsewhere whose
+  start fails ("no audio backend for this platform yet"), so TinCan still builds and runs,
+  without audio, on platforms that don't have a backend yet.
+- **UI** (`tincan`): the Qt/QML windows and the tray element, and `AppController`, a
+  cxx-qt object that wraps the session and the backend for QML. It passes structured data to
+  QML as JSON strings, and also does some application-level work (persisting state, polling
+  for clips and changed files, computing the curves to draw), which a different UI would
+  have to repeat (see Porting to macOS).
 
 ## Filter design
 
@@ -186,14 +199,27 @@ q = 6.5
 enabled = true
 ```
 
-Unknown keys are preserved where practical and otherwise ignored; a file with a newer
-`format` than TinCan understands is refused with an explanation.
+Unknown keys are ignored, and not kept when TinCan rewrites the file (unlike contours'); a
+file with a newer `format` than TinCan understands is refused with an explanation.
 
 ### Storage
 
 - Presets: `$XDG_DATA_HOME/tincan/presets/`, one file per preset. The file name is derived
   from the preset name; renaming a preset renames its file.
-- Application state: `$XDG_STATE_HOME/tincan/state.toml`.
+- Application state: `$XDG_STATE_HOME/tincan/state.toml`, rewritten (atomically) on every
+  change to anything it holds (see Persistence).
+
+On macOS the same layout lives in `~/Library/Application Support/tincan/` (`presets/`,
+`contours/` and `state.toml`), the conventional place, as Flatiron's own data is in
+`~/Library/Application Support/flatiron/`; `XDG_DATA_HOME` and `XDG_STATE_HOME` are still
+used there if they're set. Elsewhere they default to `~/.local/share` and `~/.local/state`.
+(Flatiron's TinCan paths are XDG-only so far, and must follow on macOS.)
+
+The file name rule (which Flatiron copies, so the two must stay in step): the name is
+trimmed and lowercased, every run of characters that aren't letters or digits becomes a
+single `-`, and leading and trailing `-` are dropped; a name of only such characters becomes
+`preset`. The result, plus `.toml`, is the file name, and is also the item's id inside
+TinCan. Two names with the same file name count as the same name.
 
 TinCan creates the presets and contours folders when it starts, so other programs can write
 into them before anything has been saved.
@@ -326,8 +352,9 @@ view turns off, and TinCan says so.
   setting shared by every window), each ear's curve has a ±1 SD band around it (as
   in Flatiron's reports), filled flat at low opacity in the ear's color, under the curve
   and blended between the ears like it (so it lies over the grid and the filter curves). The
-  curve then has no halo (it keeps it with uncertainty off), which together with the band blurs it. The SD isn't known beyond the measured range, so there the band narrows to nothing
-  and fades out together, over the same 1/6 octave as the curve's ease. It doesn't widen the
+  curve then has no halo (it keeps it with uncertainty off), which together with the band
+  blurs it. The SD isn't known beyond the measured range, so there the band narrows to
+  nothing and fades out together, over the same 1/6 octave as the curve's ease. It doesn't widen the
   gain axis. Flatiron's SDs leave out each ear's overall level, so its band shows
   the uncertainty of the curve's shape, not of the balance between the ears.
 - **Curves.** In contour view each ear's curve is contour + combined filter response for that
@@ -340,8 +367,9 @@ view turns off, and TinCan says so.
 On start, TinCan creates a stereo virtual sink named "TinCan" and makes it the default sink.
 Streams that follow the default sink then play through TinCan; streams the user or an
 application sent to a specific device are left alone. Its output goes to the selected output
-device. On quit, the previous default sink is restored before the sink is destroyed. (If TinCan crashes, PipeWire removes the sink and its
-session manager moves the streams to the next default sink, so audio is not lost.)
+device. On quit, the previous default sink is restored before the sink is destroyed. (If
+TinCan crashes, PipeWire removes the sink and its session manager moves the streams to the
+next default sink, so audio is not lost.)
 
 Moving streams onto TinCan by force is opt-in, with the "Move playing streams to TinCan"
 setting in the main window or the `--move-streams` option (which turns it on for that run).
@@ -366,11 +394,17 @@ The following are saved in the state file and restored on start:
 - Both A/B lists' loaded presets and their order, each one's pass-through state, and which
   list is heard. (List A is stored as `loaded`, as it was before A/B existed.)
 - Global pass-through state.
-- Selected output device (by PipeWire node name).
+- Selected output device (by the backend's device id: the PipeWire node name on Linux).
 - Whether playing streams are moved onto TinCan.
 - Preamp mode and manual value.
 - The selected contour (by name), whether contour view is on, and whether uncertainty is shown.
-- Window sizes and positions, where the compositor allows.
+- The main window's size, and the size new edit windows open at (that of the last one
+  closed).
+  Positions aren't saved: Wayland doesn't let applications place their windows.
+
+Flatiron reads the state file and the loaded presets' files while it measures, to know what
+EQ the listener is hearing (its "TinCan is read, not declared", in Flatiron's DESIGN.md), so
+changes to the state file's fields, or to when it's written, affect Flatiron too.
 
 Autostart is left to the user (e.g. their desktop's autostart settings) for now. `tincan
 --hidden` starts without showing the main window, for use in autostart entries. `--no-route`
@@ -455,7 +489,7 @@ code, file format and folder keep the name contour.
 At the bottom of the window are a button labeled "Manage presets", which opens a modal
 where existing presets can be deleted, renamed, or opened in an edit window (without
 loading them immediately), and has buttons to import or export preset files to other
-locations on the system; a "Manage contours" button, which opens the same kind of modal for
+locations on the system; a "Manage measurements…" button, which opens the same kind of modal for
 contours (delete, rename, import from TOML or CSV, export as TOML; contours have no edit
 window); and a "Quit" button which quits the application entirely.
 
@@ -525,6 +559,66 @@ show, but muted: the curves and the uncertainty band are partly desaturated, so 
 can still be told apart (40% of the way to grey), and faded to half opacity. The grid, the
 filter curves and the dots are unchanged. Muting fades in and out over 75 ms.
 
+## Porting to macOS
+
+Planned, not started. What's settled, and what's known to need work:
+
+**Done in preparation.** The workspace builds on macOS without PipeWire (the `pipewire`
+crate is a Linux-only dependency), the audio backend there is a stub that fails to start (so
+TinCan runs without audio, showing "Couldn't start audio"), and the storage locations are
+macOS's (see Storage). Single-instance handling uses a Unix socket in `$XDG_RUNTIME_DIR`, or
+the temporary folder where that's unset, as on macOS; it works there unchanged.
+
+**Audio routing.** macOS has no equivalent of a PipeWire virtual sink. The intended approach,
+to be verified, is a Core Audio *process tap* (macOS 14.2 and later): a tap of every process
+but TinCan, muted while tapped (`CATapDescription`, with a mute behavior of muted-when-tapped),
+combined with the selected output device in a private aggregate device, whose IO callback
+feeds the tapped audio through the `Engine` to the output. Alternatives considered:
+
+- A virtual output device (an AudioServerPlugIn driver, as BlackHole and eqMac use) made the
+  default output, with TinCan copying from it to the real device. It works on older macOS,
+  but needs an installer with admin rights, a second piece of code running inside
+  `coreaudiod`, and clock-drift handling between two devices; and the system volume keys then
+  control the virtual device rather than the headphones.
+- With a tap the default output device stays the real one, so volume keys keep working, and
+  nothing is installed. It needs the audio capture permission (an
+  `NSAudioCaptureUsageDescription` in the app bundle's `Info.plist`, so TinCan must run as a
+  bundle) and macOS 14.2.
+
+How the Audio routing section's behaviors map onto taps is open: "make TinCan the default
+sink" becomes "tap everything", the output device list is Core Audio's output devices (ids
+are their UIDs), and "move playing streams" may have no meaning (the tap already takes every
+process), in which case the setting should be hidden there. Candidate Rust bindings:
+`objc2-core-audio` (which covers the tap API) and `coreaudio-sys`/`coreaudio-rs`.
+
+**The Qt UI on macOS.** Whether to keep it or write a native (SwiftUI/AppKit) UI is open,
+and depends on how the Qt one looks and feels there. Known differences if it's kept:
+
+- Tray: the menu bar icon should be a monochrome template image; clicking it opens the menu
+  (rather than showing the windows); and an app that lives in the menu bar usually has no
+  Dock icon (`LSUIElement`), which changes how windows are reached.
+- Launching an already-running app from Finder or the Dock doesn't start a second process,
+  so "launching again shows the main window" needs Qt's application reopen/activate events
+  rather than the socket.
+- Scrolling: trackpads send many small wheel events, and every event currently moves a
+  field or Q by at least one step, so trackpad scrolling is far too fast (Linux touchpads
+  too); deltas should be accumulated into whole notches. macOS also turns Shift+vertical
+  scrolling into horizontal, so fine steps read `angleDelta.y` as 0 and do nothing.
+- The graph's shader is already compiled for Metal (`qsb --msl 12`, in `build.rs`).
+- The C++ helpers' Wayland message filter and desktop file name are harmless there.
+
+A native UI would need the application-level work `AppController` does today (see
+Platform) moved into a UI-independent layer it could share, exposed through a C ABI or
+`swift-bridge`/UniFFI. If that's the direction, do that extraction first, while the Qt UI
+still exists to test it against.
+
+**Packaging.** `install.sh` and the desktop file are Linux-only. macOS needs an app bundle
+(icon, `Info.plist`, Qt frameworks via `macdeployqt` for distribution), and signing for the
+capture permission to stick.
+
+**Flatiron.** It writes TinCan's files under XDG paths only, and reads the sink's rate with
+`pactl`; both need macOS counterparts there (see Storage, Persistence).
+
 ## Possible future work
 
 - Import of Equalizer APO / AutoEQ text.
@@ -564,4 +658,3 @@ into TinCan. If revisited, the plan is:
 - **UI.** A curve preset is loaded, toggled, renamed and A/B'd like any other. Its edit
   window is a view: the curve, the editable name, and the pass-through toggle, with no
   filter list.
-- macOS support.

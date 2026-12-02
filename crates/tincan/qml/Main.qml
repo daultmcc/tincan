@@ -206,10 +206,10 @@ ApplicationWindow {
                 }
                 currentIndex: {
                     for (var i = 0; i < main.devices.length; i++)
-                        if (main.devices[i].name === app.outputDevice) return i;
+                        if (main.devices[i].id === app.outputDevice) return i;
                     return -1;
                 }
-                onActivated: (i) => app.setOutput(main.devices[i].name)
+                onActivated: (i) => app.setOutput(main.devices[i].id)
                 ToolTip.visible: hovered && app.outputStatus !== ""
                 ToolTip.text: app.outputStatus
             }

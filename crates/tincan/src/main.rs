@@ -41,8 +41,9 @@ fn usage() -> ! {
     std::process::exit(0);
 }
 
-/// Hand off to a running instance, if there is one. Otherwise listen for later launches.
-fn claim_instance() -> Option<UnixListener> {
+/// Hand off to a running instance, if there is one (`None`). Otherwise listen for later
+/// launches, if possible.
+fn claim_instance() -> Option<Option<UnixListener>> {
     let path = tincan_core::state::instance_socket();
     if let Ok(mut stream) = UnixStream::connect(&path) {
         let _ = stream.write_all(b"show\n");
@@ -50,11 +51,11 @@ fn claim_instance() -> Option<UnixListener> {
     }
     let _ = std::fs::remove_file(&path);
     match UnixListener::bind(&path) {
-        Ok(listener) => Some(listener),
+        Ok(listener) => Some(Some(listener)),
         Err(e) => {
-            eprintln!("tincan: couldn't create {}: {e}", path.display());
             // Run anyway; only single-instance handling is lost.
-            UnixListener::bind(std::env::temp_dir().join(format!("tincan-{}.sock", std::process::id()))).ok()
+            eprintln!("tincan: couldn't create {}: {e}", path.display());
+            Some(None)
         }
     }
 }
@@ -79,13 +80,15 @@ fn main() {
     };
     OPTIONS.set(options).unwrap();
 
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut buf = [0u8; 16];
-            let _ = stream.read(&mut buf);
-            with_controller(|c| c.show_requested());
-        }
-    });
+    if let Some(listener) = listener {
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 16];
+                let _ = stream.read(&mut buf);
+                with_controller(|c| c.show_requested());
+            }
+        });
+    }
 
     // Quit cleanly on SIGINT/SIGTERM, so routing is restored.
     if let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM]) {

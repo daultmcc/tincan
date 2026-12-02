@@ -50,7 +50,7 @@ pub struct WindowSize {
 #[serde(default)]
 pub struct AppState {
     pub bypass: bool,
-    /// PipeWire node name of the selected output device.
+    /// Id of the selected output device (on Linux, its PipeWire node name).
     pub output_device: Option<String>,
     /// Move streams onto TinCan, rather than only making it the default sink.
     pub move_streams: bool,
@@ -84,6 +84,7 @@ impl AppState {
     }
 }
 
+/// `$var` if it's set to an absolute path, else `fallback` in the home folder.
 fn xdg(var: &str, fallback: &str) -> PathBuf {
     std::env::var_os(var)
         .map(PathBuf::from)
@@ -91,16 +92,27 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(fallback))
 }
 
+// The folders TinCan's own folder goes in (DESIGN.md, Storage): the XDG ones, or on macOS
+// Application Support, unless the XDG variables are set there too.
+#[cfg(not(target_os = "macos"))]
+const DATA_HOME: (&str, &str) = ("XDG_DATA_HOME", ".local/share");
+#[cfg(not(target_os = "macos"))]
+const STATE_HOME: (&str, &str) = ("XDG_STATE_HOME", ".local/state");
+#[cfg(target_os = "macos")]
+const DATA_HOME: (&str, &str) = ("XDG_DATA_HOME", "Library/Application Support");
+#[cfg(target_os = "macos")]
+const STATE_HOME: (&str, &str) = ("XDG_STATE_HOME", "Library/Application Support");
+
 pub fn presets_dir() -> PathBuf {
-    xdg("XDG_DATA_HOME", ".local/share").join("tincan/presets")
+    xdg(DATA_HOME.0, DATA_HOME.1).join("tincan/presets")
 }
 
 pub fn contours_dir() -> PathBuf {
-    xdg("XDG_DATA_HOME", ".local/share").join("tincan/contours")
+    xdg(DATA_HOME.0, DATA_HOME.1).join("tincan/contours")
 }
 
 pub fn state_file() -> PathBuf {
-    xdg("XDG_STATE_HOME", ".local/state").join("tincan/state.toml")
+    xdg(STATE_HOME.0, STATE_HOME.1).join("tincan/state.toml")
 }
 
 /// Socket used to enforce a single instance.

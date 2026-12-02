@@ -343,7 +343,7 @@ impl AppController {
         match event {
             Event::Devices(devices) => {
                 let list: Vec<Value> =
-                    devices.iter().map(|d| json!({ "name": d.name, "description": d.description })).collect();
+                    devices.iter().map(|d| json!({ "id": d.id, "description": d.description })).collect();
                 self.set_devices(qs(Value::from(list).to_string()));
             }
             Event::Output { device, is_selected } => {
@@ -1063,15 +1063,18 @@ fn local_path(s: &str) -> String {
 
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(b);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%'
+            && let Some(&[h, l]) = bytes.get(i + 1..i + 3)
+            && let (Some(h), Some(l)) = (hex(h), hex(l))
+        {
+            out.push(h << 4 | l);
+            i += 3;
+            continue;
+        }
         out.push(bytes[i]);
         i += 1;
     }
@@ -1084,5 +1087,8 @@ mod tests {
     fn local_paths() {
         assert_eq!(super::local_path("file:///home/a%20b/x.toml"), "/home/a b/x.toml");
         assert_eq!(super::local_path("/tmp/x.toml"), "/tmp/x.toml");
+        assert_eq!(super::local_path("file:///a/b%20"), "/a/b ");
+        assert_eq!(super::local_path("file:///a/%é%2"), "/a/%é%2");
+        assert_eq!(super::local_path("file:///caf%C3%A9.csv"), "/café.csv");
     }
 }
