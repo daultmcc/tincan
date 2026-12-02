@@ -13,10 +13,8 @@ Item {
     //   drawn as an extension. `sd` is the contour's SD, drawn as a ±1 SD band; beyond the range
     //   it tapers to 0 over `ease` octaves, and the band fades out over the same span.
     //   `heard` (optional): curves of the same shape for what is actually heard, when the
-    //   curves themselves are only a preview (see heardCurves).
+    //   curves themselves are only a preview (see heardShown).
     property var curves: null
-    // How the extension beyond a contour's measured range is drawn: "dotted" or "dashed".
-    property string extensionStyle: "dotted"
     // Filters for the dots (editable mode only), and each one's color index.
     property var filters: []
     property var colors: []
@@ -39,8 +37,102 @@ Item {
     signal dragFinished()
 
     // Gain axis half-range in dB: at least 6, extended in 3 dB steps to fit the curves and dots
-    // with 1 dB to spare.
+    // with 1 dB to spare. The axis drawn, `shownRange`, moves to it as the curves do (not while
+    // dragging).
     property real range: 6
+    property real shownRange: range
+    Behavior on shownRange {
+        enabled: !root.dragging && !root.jumping
+        NumberAnimation { duration: root.morphDuration; easing.type: Easing.OutQuad }
+    }
+
+    // A change to `curves` morphs to them, point by point from what is drawn, over
+    // morphDuration with ease-out; a change mid-morph starts from where the morph got to. While
+    // dragging or scrolling they follow at once, so the curve doesn't trail the mouse.
+    readonly property int morphDuration: 75
+    // Set by jumpNext(): the next change to `curves` is shown at once (scroll edits).
+    property bool jumping: false
+    function jumpNext() {
+        jumping = true;
+        Qt.callLater(function() { root.jumping = false; });
+    }
+    // A morph goes from `morphFrom` (the curves drawn when it started) to `morphTo` (= curves)
+    // by `morph`. The response curves are blended in the shader (ResponseCurves.qml);
+    // `shownCurves` blends only what the canvases draw (the selected and hovered filters' curves
+    // and the tilt).
+    property var shownCurves: null
+    property var morphFrom: null
+    property var morphTo: null
+    property real morph: 1
+    NumberAnimation {
+        id: morphAnimation
+        target: root
+        property: "morph"
+        from: 0
+        to: 1
+        duration: root.morphDuration
+        easing.type: Easing.OutQuad
+    }
+    onMorphChanged: {
+        // At 0 the morph shows what is already drawn; redrawing it would only delay the first
+        // frame that moves.
+        if (morph <= 0) return;
+        shownCurves = morph >= 1 ? curves : blendCurves(morphFrom, curves, morph, true);
+        repaint();
+    }
+
+    // `a` blended toward `b` by `t`, for drawing mid-morph. Arrays of matching length are
+    // interpolated; a missing SD band or tilt counts as zeros, so it grows or shrinks. Of the
+    // filter curves only the drawn ones (selected and hovered) are blended; the rest, and all of
+    // them if their count changed, are taken from `b`. With `light` (every frame) the response
+    // curves, band and heard curves aren't blended either, since the shader does that, only
+    // taken from `b`; without it (once, when a morph starts mid-morph) they are.
+    function blendCurves(a, b, t, light) {
+        if (!a || !b) return b;
+        function mix(x, y, zeroIfMissing) {
+            if (!y && !(zeroIfMissing && x)) return undefined;
+            if (!x && !zeroIfMissing) return y;
+            var n = (y || x).length, out = new Array(n);
+            for (var i = 0; i < n; i++)
+                out[i] = (x ? x[i] : 0) + ((y ? y[i] : 0) - (x ? x[i] : 0)) * t;
+            return out;
+        }
+        function pair(x, y) {
+            if (!x && !y) return null;
+            return { left: mix(x && x.left, y && y.left, true), right: mix(x && x.right, y && y.right, true) };
+        }
+        var c = light ? {
+            same: a.same && b.same,
+            left: b.left,
+            right: b.right,
+            measured: b.measured || a.measured,
+            ease: b.ease !== undefined ? b.ease : a.ease,
+            sd: b.sd || a.sd,
+            tilt: mix(a.tilt, b.tilt, true),
+            heard: b.heard || a.heard,
+        } : {
+            same: a.same && b.same,
+            left: mix(a.left, b.left, false),
+            right: mix(a.right, b.right, false),
+            // Kept from either end, so a band or extension shrinking away is still drawn.
+            measured: b.measured || a.measured,
+            ease: b.ease !== undefined ? b.ease : a.ease,
+            sd: pair(a.sd, b.sd),
+            tilt: mix(a.tilt, b.tilt, true),
+            // Heard curves appearing come out of the preview, and disappearing go back into it.
+            heard: a.heard && b.heard ? blendCurves(a.heard, b.heard, t)
+                 : b.heard ? blendCurves(a, b.heard, t)
+                 : a.heard ? blendCurves(a.heard, b, t) : undefined,
+        };
+        c.filters = b.filters;
+        if (a.filters && b.filters && a.filters.length === b.filters.length) {
+            c.filters = b.filters.slice();
+            [selectedIndex, highlightIndex].forEach(function(i) {
+                if (i >= 0 && i < c.filters.length) c.filters[i] = mix(a.filters[i], b.filters[i], false);
+            });
+        }
+        return c;
+    }
     readonly property real leftMargin: 40
     readonly property real bottomMargin: 20
     readonly property real topMargin: 8
@@ -69,12 +161,10 @@ Item {
         range = Math.max(6, Math.ceil((m + 1) / 3) * 3);
     }
 
+    // Repaint the canvases: the grid with the filter curves, and the dots. (ResponseCurves
+    // follows its own inputs.)
     function repaint() {
         canvas.requestPaint();
-        leftCanvas.requestPaint();
-        rightCanvas.requestPaint();
-        heardLeftCanvas.requestPaint();
-        heardRightCanvas.requestPaint();
         overlay.requestPaint();
     }
 
@@ -95,8 +185,7 @@ Item {
         if (to - from < 1) return;
         ctx.strokeStyle = color;
         ctx.lineWidth = lineWidth;
-        // Round joins, so wide strokes (such as halos) never spike out at a corner, as the
-        // default miter joins do.
+        // Round joins, so strokes never spike out at a corner, as the default miter joins do.
         ctx.lineJoin = "round";
         // Quadratic segments between the midpoints of the polyline, with the points as control
         // points, so the path is smooth. Drawn as a polyline, with a join every few pixels, the
@@ -115,11 +204,10 @@ Item {
         ctx.stroke();
     }
 
-    // Indices of the first and last grid points inside the contour's measured range, or the
-    // whole grid without a contour.
-    function measuredIndices() {
+    // Indices of the first and last grid points within the range `m` ([lo, hi] in Hz), or the
+    // whole grid without one.
+    function indicesWithin(m) {
         var n = frequencies.length;
-        var m = curves ? curves.measured : null;
         if (!m) return [0, n - 1];
         var i0 = 0, i1 = n - 1;
         while (i0 < n - 1 && frequencies[i0] < m[0]) i0++;
@@ -127,22 +215,36 @@ Item {
         return [i0, Math.max(i0, i1)];
     }
 
-    onCurvesChanged: { updateRange(); repaint(); }
-    onExtensionStyleChanged: repaint()
+    onCurvesChanged: {
+        updateRange();
+        if (dragging || jumping || !shownCurves || !curves || frequencies.length === 0) {
+            morphAnimation.stop();
+            morphFrom = curves;
+            morphTo = curves;
+            morph = 1;
+            shownCurves = curves;
+            repaint();
+        } else {
+            // Start from what is drawn: the previous morph's curves where it got to.
+            morphFrom = morph < 1 && morphFrom && morphTo ? blendCurves(morphFrom, morphTo, morph, false) : morphTo;
+            morphTo = curves;
+            morphAnimation.restart();
+        }
+    }
     onFiltersChanged: { updateRange(); repaint(); }
     onSelectedIndexChanged: repaint()
     onHighlightIndexChanged: repaint()
-    onRangeChanged: repaint()
+    onShownRangeChanged: repaint()
     // The canvas only redraws on request, so follow theme changes explicitly.
     onPaletteChanged: repaint()
     onDraggingChanged: if (!dragging) updateRange()
 
     function xOf(f) { return leftMargin + Math.log(f / 20) / Math.log(1000) * plotWidth; }
     function fOf(x) { return 20 * Math.pow(1000, (x - leftMargin) / plotWidth); }
-    function yOf(g) { return topMargin + plotHeight / 2 - g / range * plotHeight / 2; }
-    function gOf(y) { return (topMargin + plotHeight / 2 - y) / (plotHeight / 2) * range; }
+    function yOf(g) { return topMargin + plotHeight / 2 - g / shownRange * plotHeight / 2; }
+    function gOf(y) { return (topMargin + plotHeight / 2 - y) / (plotHeight / 2) * shownRange; }
     // Keeps far off-scale values near the plot, where the clip hides them.
-    function clampOver(g) { return Math.max(-range * 1.2, Math.min(range * 1.2, g)); }
+    function clampOver(g) { return Math.max(-shownRange * 1.2, Math.min(shownRange * 1.2, g)); }
 
     function colorOf(i) { return P.filterColor(colors[i] !== undefined ? colors[i] : i); }
 
@@ -180,8 +282,8 @@ Item {
     Canvas {
         id: canvas
         anchors.fill: parent
-        // All the canvases render to images, with the raster paint engine, which antialiases
-        // with exact pixel coverage. FramebufferObject uses the OpenGL paint engine, whose few
+        // The canvases render to images, with the raster paint engine, which antialiases with
+        // exact pixel coverage. FramebufferObject uses the OpenGL paint engine, whose few
         // samples per pixel leave the edges of shallow slopes ragged.
         renderTarget: Canvas.Image
         onPaint: {
@@ -216,7 +318,8 @@ Item {
             var step = root.range <= 12 ? 3 : 6;
             ctx.textAlign = "right";
             // Lines on multiples of the step, so 0 dB always has one.
-            for (var g = -Math.floor(root.range / step) * step; g <= root.range; g += step) {
+            // The step follows the target range, so it doesn't flip mid-animation.
+            for (var g = -Math.floor(root.shownRange / step) * step; g <= root.shownRange; g += step) {
                 var y = Math.round(root.yOf(g)) + 0.5;
                 // 0 dB is bolder: it's the reference for the dots' gains.
                 ctx.strokeStyle = g === 0 ? Qt.alpha(pal.text, 0.45) : gridColor;
@@ -242,7 +345,7 @@ Item {
 
             ctx.save();
             root.clipToPlot(ctx);
-            var c = root.curves;
+            var c = root.shownCurves;
             if (c) {
                 // Only the hovered and selected filters' own responses are drawn, so the graph
                 // stays readable; the hovered one fainter, under the selected one.
@@ -264,134 +367,28 @@ Item {
         }
     }
 
-    // The response curves, each with a halo that fades out away from the line. When the channels
-    // match there is one curve, in the text color, on the left layer. Otherwise L and R are each
-    // drawn normally on a transparent layer of their own, and the two layers are then blended
-    // with each other only: added on dark themes, where their colors sum to white, and
-    // multiplied on light ones, where they multiply to dark grey. The result is drawn normally
-    // over the graph. The halos blend the same way as the lines, which softens the change where
-    // the curves meet or part. The blend is a shader over both layers at full device
-    // resolution, so it stays sharp at any display scale.
-    component ChannelCanvas: Canvas {
-        // Index into root.channelColors and curve key: 0 = left, 1 = right.
-        property int channel
-        // The curves drawn: root.curves, or the heard curves shown with them.
-        property var source: root.curves
-        // Whether the SD band is drawn around them.
-        property bool showBand: true
+    // The response curves (ResponseCurves.qml), drawn on the GPU, above the grid and the filter
+    // curves. With `curves.heard` (main window, EQ bypassed, contour view) the curves are a
+    // muted preview, drawn without the band, and the heard ones go on top at full strength;
+    // while they appear they come out of the preview, and while they disappear they go back
+    // into it, so each end of their morph is the heard curves, or else the preview.
+    readonly property bool heardShown: !!(morphTo && morphTo.heard) || (morph < 1 && !!(morphFrom && morphFrom.heard))
+    ResponseCurves {
         anchors.fill: parent
-        renderTarget: Canvas.Image
-
-        readonly property real lineWidth: 2.5
-        // Opacity of the ±1 SD band around a contour.
-        readonly property real bandOpacity: 0.2
-        // The halo's opacity falls off as a Gaussian of the distance from the line's edge:
-        // haloOpacity at the edge, with standard deviation haloSigma in pixels. It is drawn out
-        // to 3 sigma (about 1% of the peak), in haloSteps strokes.
-        readonly property real haloOpacity: 0.35
-        readonly property real haloSigma: 1.5
-        readonly property int haloSteps: 12
-        readonly property real haloReach: 3 * haloSigma
-        // Alpha of each stroke, widest last. Stroke k reaches haloReach * k / haloSteps beyond
-        // the edge, so the band between strokes k - 1 and k is covered by strokes k and up;
-        // their alphas are chosen so the opacity there, 1 - Π(1 - alpha), equals the Gaussian
-        // at the band's middle.
-        readonly property var haloAlphas: {
-            var alphas = [], outer = 1;  // 1 - opacity of strokes k + 1 and up
-            for (var k = haloSteps; k >= 1; k--) {
-                var d = haloReach * (k - 0.5) / haloSteps;
-                var inner = 1 - haloOpacity * Math.exp(-d * d / (2 * haloSigma * haloSigma));
-                alphas[k - 1] = 1 - inner / outer;
-                outer = inner;
-            }
-            return alphas;
-        }
-
-        onPaint: {
-            var ctx = getContext("2d");
-            ctx.reset();
-            var c = source;
-            if (!c || (c.same && channel === 1)) return;
-            var curve = channel === 0 ? c.left : c.right;
-            var color = c.same ? root.palette.text : root.channelColors[channel];
-            // The measured part has a halo, unless an SD band is drawn around it (the two
-            // together blur the curve); the extension beyond a contour's measured range is
-            // drawn without one, dotted or dashed, so it reads as less certain and apart from
-            // the 0 dB line.
-            var m = root.measuredIndices(), last = curve.length - 1;
-            ctx.save();
-            root.clipToPlot(ctx);
-            // The contour's ±1 SD band, under the curve. Beyond the measured range the SD
-            // narrows to 0 and the band fades out with it, both over `ease` octaves.
-            var sd = c.sd ? (channel === 0 ? c.sd.left : c.sd.right) : null;
-            var band = !!(showBand && sd && sd.length === curve.length && c.measured);
-            if (band) {
-                var fs = root.frequencies, e = Math.pow(2, c.ease);
-                var x0 = root.xOf(c.measured[0] / e), x1 = root.xOf(c.measured[1] * e);
-                var fade = ctx.createLinearGradient(x0, 0, x1, 0);
-                var edge = (root.xOf(c.measured[0]) - x0) / (x1 - x0);
-                for (var s = 0; s <= 8; s++) {
-                    // Opacity follows the same raised cosine as the SD's taper.
-                    var a = Qt.alpha(color, bandOpacity * (1 - Math.cos(Math.PI * s / 8)) / 2);
-                    fade.addColorStop(edge * s / 8, a);
-                    fade.addColorStop(1 - edge * s / 8, a);
-                }
-                ctx.fillStyle = fade;
-                ctx.beginPath();
-                for (var i = 0; i < fs.length; i++)
-                    ctx.lineTo(root.xOf(fs[i]), root.yOf(root.clampOver(curve[i] + sd[i])));
-                for (i = fs.length - 1; i >= 0; i--)
-                    ctx.lineTo(root.xOf(fs[i]), root.yOf(root.clampOver(curve[i] - sd[i])));
-                ctx.closePath();
-                ctx.fill();
-            }
-            if (!band)
-                for (var k = haloSteps; k >= 1; k--)
-                    root.plotCurve(ctx, curve, Qt.alpha(color, haloAlphas[k - 1]),
-                                   lineWidth + 2 * haloReach * k / haloSteps, m[0], m[1]);
-            root.plotCurve(ctx, curve, color, lineWidth, m[0], m[1]);
-            if (m[0] > 0 || m[1] < last) {
-                if (root.extensionStyle === "dashed") {
-                    ctx.setLineDash([2.4, 1.6]);  // in line widths
-                    ctx.lineCap = "butt";
-                } else {
-                    ctx.setLineDash([0.01, 2.2]);
-                    ctx.lineCap = "round";
-                }
-                root.plotCurve(ctx, curve, color, lineWidth, 0, m[0]);
-                root.plotCurve(ctx, curve, color, lineWidth, m[1], last);
-            }
-            ctx.restore();
-        }
+        graph: root
+        from: root.morphFrom
+        to: root.morphTo
+        morph: root.morph
+        showBand: !root.heardShown
+        muted: root.muted
     }
-
-    // With `curves.heard` (main window, EQ bypassed, contour view) the curves are a muted
-    // preview, drawn without the band, and the heard ones go on top at full strength.
-    readonly property var heardCurves: curves && curves.heard ? curves.heard : null
-
-    ChannelCanvas { id: leftCanvas; channel: 0; showBand: !root.heardCurves }
-    ChannelCanvas { id: rightCanvas; channel: 1; showBand: !root.heardCurves }
-    ChannelCanvas { id: heardLeftCanvas; channel: 0; source: root.heardCurves }
-    ChannelCanvas { id: heardRightCanvas; channel: 1; source: root.heardCurves }
-
-    component ChannelBlend: ShaderEffect {
+    ResponseCurves {
         anchors.fill: parent
-        property real multiply: root.darkTheme ? 0 : 1
-        property real muted: 0
-        Behavior on muted { NumberAnimation { duration: 75 } }
-        fragmentShader: "qrc:/qt/qml/org/tincan/shaders/channelblend.frag.qsb"
-    }
-
-    ChannelBlend {
-        visible: !!root.curves
-        property var leftLayer: ShaderEffectSource { sourceItem: leftCanvas; hideSource: true }
-        property var rightLayer: ShaderEffectSource { sourceItem: rightCanvas; hideSource: true }
-        muted: root.muted ? 1 : 0
-    }
-    ChannelBlend {
-        visible: !!root.heardCurves
-        property var leftLayer: ShaderEffectSource { sourceItem: heardLeftCanvas; hideSource: true }
-        property var rightLayer: ShaderEffectSource { sourceItem: heardRightCanvas; hideSource: true }
+        graph: root
+        visible: root.heardShown
+        from: root.heardShown && root.morphFrom ? (root.morphFrom.heard || root.morphFrom) : null
+        to: root.heardShown && root.morphTo ? (root.morphTo.heard || root.morphTo) : null
+        morph: root.morph
     }
 
     // Channel labels and the filter dots, above the curves.
@@ -403,7 +400,7 @@ Item {
             var ctx = getContext("2d");
             ctx.reset();
             var pal = root.palette;
-            var c = root.curves;
+            var c = root.shownCurves;
             if (c && !c.same) {
                 ctx.textAlign = "left";
                 ctx.font = "bold 11px sans-serif";
@@ -416,7 +413,7 @@ Item {
             if (root.editable) {
                 function dotPos(i) {
                     return [root.xOf(root.filters[i].frequency),
-                            root.yOf(Math.max(-root.range, Math.min(root.range, root.filters[i].gain)))];
+                            root.yOf(Math.max(-root.shownRange, Math.min(root.shownRange, root.filters[i].gain)))];
                 }
                 for (var di = 0; di < root.filters.length; di++) {
                     var flt = root.filters[di];

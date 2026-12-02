@@ -194,6 +194,7 @@ ApplicationWindow {
             onFilterCreated: (f, g) => win.addFilter(f, g)
             onFilterDeleted: (i) => win.removeFilter(i)
             onQScrolled: (i, steps, fine) => {
+                graph.jumpNext();
                 var flt = Object.assign({}, win.st.filters[i]);
                 flt.q = P.stepValue("q", flt.q, steps, fine);
                 win.update(i, flt);
@@ -226,7 +227,10 @@ ApplicationWindow {
                 kind: "tilt"
                 unit: "dB/oct"
                 value: win.st.tilt
-                onEdited: (v) => app.setTilt(win.presetId, v)
+                onEdited: (v, scrolled) => {
+                    if (scrolled) graph.jumpNext();
+                    app.setTilt(win.presetId, v);
+                }
             }
             Item { Layout.fillWidth: true }
             MeasuredViewSwitches { app: win.app }
@@ -271,7 +275,10 @@ ApplicationWindow {
                     else if (win.boxHoverIndex === modelData) win.boxHoverIndex = -1;
                 }
                 onSelectRequested: win.selectedIndex = modelData
-                onChanged: (f) => win.update(modelData, f)
+                onChanged: (f, scrolled) => {
+                    if (scrolled) graph.jumpNext();
+                    win.update(modelData, f);
+                }
                 onRemoveRequested: win.removeFilter(modelData)
                 onReorderDragged: (x) => {
                     win.dragFrom = modelData;

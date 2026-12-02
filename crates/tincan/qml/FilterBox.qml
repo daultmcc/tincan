@@ -16,7 +16,8 @@ Frame {
     property bool highlighted: false
     readonly property alias boxHovered: hover.hovered
 
-    signal changed(var filter)
+    // `scrolled` as for NumberField.edited.
+    signal changed(var filter, bool scrolled)
     signal removeRequested()
     signal selectRequested()
     // Reordering by dragging the header; `x` is in the box's coordinates.
@@ -93,7 +94,7 @@ Frame {
             Switch {
                 padding: 0
                 checked: root.filter.enabled
-                onToggled: root.changed(root.withChange("enabled", checked))
+                onToggled: root.changed(root.withChange("enabled", checked), false)
                 ToolTip.visible: hovered
                 ToolTip.delay: 800
                 ToolTip.text: root.filter.enabled ? "On" : "Bypassed"
@@ -114,7 +115,7 @@ Frame {
             Layout.fillWidth: true
             model: P.kindLabels
             currentIndex: P.kinds.indexOf(root.filter.type)
-            onActivated: (i) => root.changed(root.withChange("type", P.kinds[i]))
+            onActivated: (i) => root.changed(root.withChange("type", P.kinds[i]), false)
         }
 
         RowLayout {
@@ -130,7 +131,7 @@ Frame {
                     checked: root.filter.channel === modelData
                     onClicked: {
                         checked = Qt.binding(function() { return root.filter.channel === modelData; });
-                        root.changed(root.withChange("channel", modelData));
+                        root.changed(root.withChange("channel", modelData), false);
                     }
                 }
             }
@@ -142,7 +143,7 @@ Frame {
             unit: "Hz"
             kind: "frequency"
             value: root.filter.frequency
-            onEdited: (v) => root.changed(root.withChange("frequency", v))
+            onEdited: (v, scrolled) => root.changed(root.withChange("frequency", v), scrolled)
         }
 
         NumberField {
@@ -151,7 +152,7 @@ Frame {
             unit: "dB"
             kind: "gain"
             value: root.filter.gain
-            onEdited: (v) => root.changed(root.withChange("gain", v))
+            onEdited: (v, scrolled) => root.changed(root.withChange("gain", v), scrolled)
         }
 
         NumberField {
@@ -159,7 +160,7 @@ Frame {
             label: "Sharpness (Q)"
             kind: "q"
             value: root.filter.q
-            onEdited: (v) => root.changed(root.withChange("q", v))
+            onEdited: (v, scrolled) => root.changed(root.withChange("q", v), scrolled)
         }
 
         Item { Layout.fillHeight: true }

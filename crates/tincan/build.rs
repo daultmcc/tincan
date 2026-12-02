@@ -5,7 +5,7 @@ use cxx_qt_build::{CxxQtBuilder, QResource, QResources, QmlModule};
 use qt_build_utils::QResourceFile;
 
 fn main() {
-    let shader = compile_shader("shaders/channelblend.frag");
+    let shader = compile_shader("shaders/responsecurves.frag");
 
     CxxQtBuilder::new_qml_module(QmlModule::new("org.tincan").qml_files([
         "qml/Main.qml",
@@ -17,6 +17,7 @@ fn main() {
         "qml/StateSwitch.qml",
         "qml/LabeledSwitch.qml",
         "qml/MeasuredViewSwitches.qml",
+        "qml/ResponseCurves.qml",
     ]))
     .qt_module("Gui")
     .qt_module("Qml")
@@ -24,7 +25,7 @@ fn main() {
     .qt_module("Widgets")
     .qrc_resources(["qml/Palette.js", "icons/tincan.svg", "icons/tincan-bypassed.svg", "icons/tincan-clipped.svg"])
     .qrc_resources(QResources::new().resource(
-        QResource::new().file(QResourceFile::new(shader).alias("shaders/channelblend.frag.qsb")),
+        QResource::new().file(QResourceFile::new(shader).alias("shaders/responsecurves.frag.qsb")),
     ))
     .files(["src/controller.rs", "src/app.rs"])
     .cpp_file("cpp/helpers.cpp")

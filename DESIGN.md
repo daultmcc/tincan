@@ -317,8 +317,7 @@ view turns off, and TinCan says so.
   and, where SDs are given, also by 1/SD², so a single noisy end point doesn't decide it.
   From each ear's last measured point the curve eases to that level over 1/6 octave. The
   extension is drawn dotted, without a halo, so it's visibly distinct from the measured part
-  and from the 0 dB line (dashed is the alternative being tried; reduced opacity was too
-  close to the 0 dB line).
+  and from the 0 dB line (reduced opacity, also tried, was too close to the 0 dB line).
 - **Interpolation.** Smooth (cubic Hermite) in dB over log frequency onto the graph's grid
   (SDs too), passing through every point. Straight segments leave a corner at each point,
   which the smooth curve of a filter added to them turns into a scallop between points. The
@@ -419,7 +418,23 @@ the graph, where they overlap: added on dark themes, where they sum to white, an
 on light themes, where they make dark grey. Each curve, including the single one when the
 channels match, has a faint halo that fades out away from the line; on split curves the halos
 blend the same way, which softens the change where the curves meet or part. The graph follows
-theme changes while running. Further down is a
+theme changes while running.
+
+Graphs (here and in the edit window) morph to a new response rather than jumping: each point
+moves from where it's drawn to its new value over 75 ms with ease-out, and the gain axis
+moves to a new range with it. This covers every change (toggles, typed edits, A/B,
+files changed on disk, and switching contour view, where an uncertainty band grows from or
+shrinks to nothing), except dragging a dot and scroll edits in the edit window, where the
+graph follows at once, since a morph would trail the input. A change mid-morph starts from
+where the morph got to. When the EQ is bypassed in contour view, the heard contour comes out
+of the muted curves and goes back into them when it's activated again.
+
+The response curves, with their halos, bands, dotted extensions, blending and muting, are
+drawn on the GPU by a fragment shader, which also does the morph: the curves at both ends of
+a morph are handed to it once, and each frame only the morph's progress changes. Drawn on
+the CPU, as canvases, two windows' curves took about 10 ms a frame, which with the JavaScript
+garbage collector's work cut a 75 ms morph to a few frames. The grid, the filter curves and
+the dots are still canvases; they're cheap and few of them change mid-morph. Further down is a
 list of all presets loaded in the current A/B list (titled e.g. "Loaded presets (A)"), each of which has an individual pass-through toggle
 and a button to unload the preset entirely. Double-clicking a preset opens it in an edit
 window. There's

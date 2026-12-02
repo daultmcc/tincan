@@ -14,7 +14,8 @@ ColumnLayout {
     property real value: 0
     property bool readOnly: false
 
-    signal edited(real value)
+    // `scrolled`: the edit came from the scroll wheel (the graph follows it at once).
+    signal edited(real value, bool scrolled)
 
     spacing: 2
 
@@ -41,7 +42,7 @@ ColumnLayout {
             function commit() {
                 var v = P.parseValue(root.kind, text);
                 if (!isNaN(v) && v !== root.value)
-                    root.edited(v);
+                    root.edited(v, false);
                 text = Qt.binding(function() { return P.formatValue(root.kind, root.value); });
             }
 
@@ -57,7 +58,7 @@ ColumnLayout {
                 onWheel: (event) => {
                     var steps = event.angleDelta.y / 120;
                     if (steps === 0) return;
-                    root.edited(P.stepValue(root.kind, root.value, steps, (event.modifiers & Qt.ShiftModifier) !== 0));
+                    root.edited(P.stepValue(root.kind, root.value, steps, (event.modifiers & Qt.ShiftModifier) !== 0), true);
                 }
             }
         }
