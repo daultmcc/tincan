@@ -24,7 +24,8 @@ is what gives TinCan its icon in the taskbar on Wayland and lets it register wit
 desktop portal; without it, Qt prints a harmless "Could not register app ID" warning. For
 autostart, add TinCan in your desktop's autostart settings and append `--hidden`.
 
-Presets live in `$XDG_DATA_HOME/tincan/presets/` (TOML, see DESIGN.md), application state in
+Presets live in `$XDG_DATA_HOME/tincan/presets/` and contours in
+`$XDG_DATA_HOME/tincan/contours/` (TOML, see DESIGN.md), application state in
 `$XDG_STATE_HOME/tincan/state.toml`.
 
 ## Layout

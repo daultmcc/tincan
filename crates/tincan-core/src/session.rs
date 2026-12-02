@@ -9,7 +9,8 @@
 
 use crate::dsp::{EqParams, MAX_SLOTS, SlotAllocator, SlotParams};
 use crate::filter::{Filter, clamp_frequency};
-use crate::preset::{FileStamp, Preset, PresetError, PresetStore, slug};
+use crate::preset::{Preset, PresetStore};
+use crate::store::{FileStamp, StoreError, Stored, slug};
 use crate::response::{Headroom, PreampMode};
 use crate::state::{AbList, AppState, LoadedEntry};
 use crate::tilt::clamp_tilt;
@@ -60,13 +61,13 @@ pub struct DiskChanges {
     /// Edited presets whose file was deleted, by name. The edit session is kept.
     pub removed_while_editing: Vec<String>,
     /// Loaded or edited presets whose changed file couldn't be read, by name.
-    pub errors: Vec<(String, PresetError)>,
+    pub errors: Vec<(String, StoreError)>,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
     #[error(transparent)]
-    Preset(#[from] PresetError),
+    Preset(#[from] StoreError),
     #[error("too many filters: at most {MAX_SLOTS} can be loaded at once")]
     TooManyFilters,
     #[error("no such preset")]
@@ -102,7 +103,7 @@ pub struct Session {
 impl Session {
     /// Restore a session from saved state. Presets that no longer load are skipped and
     /// returned as errors.
-    pub fn new(store: PresetStore, state: &AppState) -> (Session, Vec<(String, PresetError)>) {
+    pub fn new(store: PresetStore, state: &AppState) -> (Session, Vec<(String, StoreError)>) {
         let mut session = Session {
             store,
             next_uid: 1,
@@ -157,6 +158,8 @@ impl Session {
             ab: self.ab,
             loaded_a: entries(&self.lists[0]),
             loaded_b: entries(&self.lists[1]),
+            contour: None,
+            contour_view: false,
             main_window: None,
             edit_window: None,
         }
@@ -362,7 +365,7 @@ impl Session {
             return Err(SessionError::EmptyName);
         }
         if new_id != id && self.store.exists(&new_id) {
-            return Err(PresetError::NameTaken(name.to_string()).into());
+            return Err(StoreError::NameTaken { kind: Preset::KIND, name: name.to_string() }.into());
         }
         self.live_mut(id)?.name = name.to_string();
         Ok(())
@@ -626,6 +629,20 @@ impl Session {
         self.loaded().iter().filter(|l| l.active).filter_map(|l| self.current(&l.id)).map(|p| p.tilt).sum()
     }
 
+    /// The filters and tilt heard with preset `id` active in its current state, whether or
+    /// not it is loaded and active: what an edit window shows in contour view (DESIGN.md,
+    /// Edit window).
+    pub fn heard_with(&self, id: &str) -> (Vec<Filter>, f64) {
+        let (mut filters, mut tilt) = (self.active_filters(), self.active_tilt());
+        if !self.is_active(id)
+            && let Some(p) = self.current(id)
+        {
+            filters.extend(p.filters.iter().map(|f| f.filter).filter(|f| f.enabled));
+            tilt += p.tilt;
+        }
+        (filters, tilt)
+    }
+
     pub fn headroom(&self) -> Headroom {
         Headroom::analyse(&self.active_filters(), self.active_tilt(), self.sample_rate)
     }
@@ -720,6 +737,11 @@ mod tests {
         assert_eq!(s.params().tilt, -0.5);
         s.set_active("dark", false);
         assert_eq!(s.params().tilt, 0.5);
+        // An inactive preset still counts in its own edit window's contour view.
+        s.open_edit("dark").unwrap();
+        assert_eq!(s.heard_with("dark").1, -0.5);
+        assert_eq!(s.heard_with("tone").1, 0.5);
+        s.close_edit("dark");
         assert!(s.headroom().peak_db > 3.0);
         s.save("tone").unwrap();
         s.close_edit("tone");
@@ -799,7 +821,7 @@ mod tests {
         assert!(!s.is_loaded(&created) && s.open_ids() == vec!["tone".to_string()]);
 
         let created = s.create().unwrap();
-        assert!(matches!(s.set_name(&created, "tone"), Err(SessionError::Preset(PresetError::NameTaken(_)))));
+        assert!(matches!(s.set_name(&created, "tone"), Err(SessionError::Preset(StoreError::NameTaken { .. }))));
         assert!(matches!(s.set_name(&created, "  "), Err(SessionError::EmptyName)));
         s.set_name(&created, "Bright").unwrap();
         let id = s.save(&created).unwrap();

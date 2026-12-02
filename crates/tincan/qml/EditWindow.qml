@@ -136,6 +136,7 @@ ApplicationWindow {
                     Keys.onEscapePressed: { cancelled = true; focus = false; visible = false; cancelled = false; }
                 }
             }
+            ContourViewSwitch { app: win.app }
             StateSwitch {
                 labels: ["Active", "Inactive", "Not loaded"]
                 text: !win.st.loaded ? "Not loaded" : win.st.active ? "Active" : "Inactive"

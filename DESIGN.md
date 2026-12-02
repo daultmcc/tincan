@@ -22,9 +22,10 @@ can be toggled for easy A/B testing.
 TinCan is designed to address these deficiencies.
 
 Flatiron is a separate tool (in development alongside TinCan) that measures headphone
-resonances by listening tests and fits per-ear bell filters to correct them. Flatiron will
-gain an exporter for TinCan's preset format. No deeper integration between the two tools is
-planned for now.
+resonances by listening tests and fits per-ear bell filters to correct them. It exports
+both its fitted filters, as TinCan presets, and the measured contour itself, which TinCan
+can show under the combined response as a guide for manual EQ (see Contours). The two tools
+share files, not code or a live connection.
 
 ## Platform
 
@@ -194,6 +195,9 @@ Unknown keys are preserved where practical and otherwise ignored; a file with a 
   from the preset name; renaming a preset renames its file.
 - Application state: `$XDG_STATE_HOME/tincan/state.toml`.
 
+TinCan creates the presets and contours folders when it starts, so other programs can write
+into them before anything has been saved.
+
 Other programs (such as Flatiron) may write to the presets folder while TinCan runs. TinCan
 checks the folder for changes once a second (comparing each file's modification time, size
 and inode, so atomic replacements are seen):
@@ -250,6 +254,77 @@ preset; trying to open it again focuses the existing window.
   throws away the live state, so a loaded preset reverts to its saved state.
 - Quitting with unsaved changes prompts once, listing the affected presets.
 
+## Contours
+
+A contour is a measured deviation of a headphone from its target, per ear, in dB across
+frequency: positive where it is too loud, negative where it is too quiet. TinCan can show
+the selected contour with the combined response of the active filters added to it, which
+predicts the response the listener ends up with, so manual EQ can steer it toward flat. A
+contour affects only the display, never the audio.
+
+Contours are always deviations from a target, never absolute measurements, so TinCan has no
+notion of targets: the choice of target belongs to whatever produced the contour. Flatiron
+exports its relative loudness contour (its loudness contour minus its reference contour, so
+the reference is chosen through Flatiron's own settings). This plays the same role as a
+diffuse-field compensated measurement on sites like GraphWorks. A measurement from another
+source can be used once compensated against a target, as AutoEQ's "error" column is.
+
+### File format
+
+Contours are TOML files, versioned like presets:
+
+```toml
+format = 1
+name = "Sundara Flatiron 2026-11-30 21:04"
+frequency = [976.0, 1004.3, ...]   # Hz, strictly increasing
+left = [...]                       # dB, one per frequency
+right = [...]
+left_sd = [...]                    # optional: standard deviation of each value, in dB
+right_sd = [...]                   # (0 or more)
+```
+
+A single `gain = [...]` (and `sd = [...]`) may replace `left` and `right` when both ears are
+the same. The SDs are stored for a future uncertainty band (see Possible future work) and
+used now only to weight the extension level (an SD of 0 counts as 0.01 dB there). Unknown keys and tables (such as the
+`[flatiron]` provenance table Flatiron writes) are preserved when TinCan rewrites the file,
+e.g. on rename, and otherwise ignored; a newer `format` is refused with an explanation.
+
+### CSV import
+
+Importing a contour also accepts CSV, for measurements from other sources. Fields may be
+separated by commas, semicolons, tabs or spaces. Lines that don't parse as numbers (headers,
+comments) are skipped. Two columns are frequency and gain (both ears); three are frequency,
+left and right. Anything else is refused with an explanation. The contour is named after the
+file and stored in TinCan's own format; the CSV itself isn't kept.
+
+### Storage
+
+Contours live in `$XDG_DATA_HOME/tincan/contours/`, one file per contour, named from the
+contour's name like presets. The folder is watched in the same way as the presets folder, so
+a contour Flatiron writes appears straight away, and if the selected contour's file changes,
+the graphs follow it. If the selected contour is deleted, nothing is selected, the contour
+view turns off, and TinCan says so.
+
+### Display
+
+- **Level.** Only the difference between the two ears is meaningful in a contour's level;
+  its overall level is arbitrary. TinCan subtracts one offset from both ears, so that their
+  average, over the measured range with equal weight per octave, is 0 dB. A difference
+  between the ears, which Flatiron can measure, is kept.
+- **Outside the measured range.** Each ear's curve is extended flat beyond both ends of the
+  measured range so the effect of filters there still shows. The level held at each end is
+  the mean over the outermost 1/3 octave of both ears together, with equal weight per octave
+  and, where SDs are given, also by 1/SD², so a single noisy end point doesn't decide it.
+  From each ear's last measured point the curve eases to that level over 1/6 octave. The
+  extension is drawn dotted, without a halo, so it's visibly distinct from the measured part
+  and from the 0 dB line (dashed is the alternative being tried; reduced opacity was too
+  close to the 0 dB line).
+- **Interpolation.** Linear in dB over log frequency onto the graph's grid.
+- **Curves.** In contour view each ear's curve is contour + combined filter response for that
+  ear (tilt included, preamp excluded). These are drawn like the normal response curves:
+  blended L/R colours with halos, merged when they coincide (rare with a measured contour).
+  The gain axis fits these curves.
+
 ## Audio routing
 
 On start, TinCan creates a stereo virtual sink named "TinCan" and makes it the default sink.
@@ -284,6 +359,7 @@ The following are saved in the state file and restored on start:
 - Selected output device (by PipeWire node name).
 - Whether playing streams are moved onto TinCan.
 - Preamp mode and manual value.
+- The selected contour (by name) and whether contour view is on.
 - Window sizes and positions, where the compositor allows.
 
 Autostart is left to the user (e.g. their desktop's autostart settings) for now. `tincan
@@ -336,14 +412,22 @@ preset along with all the saved ones not already loaded. If the create option is
 selected, it immediately opens the new preset in an edit window, as well as loading it. The
 new preset isn't saved until the user saves it (see Saved and live state).
 
+Between the top bar and the graph is a contour row: a drop-down to select a contour (or
+none), and a switch that turns contour view on and off, greyed out while no contour is
+selected. Contour view is one setting shared by every window: switching it in the main
+window or any edit window switches it everywhere. In contour view the main window's graph
+shows the contour curves (see Contours, Display) in place of the combined response.
+
 At the bottom of the window are a button labeled "Manage presets", which opens a modal
 where existing presets can be deleted, renamed, or opened in an edit window (without
 loading them immediately), and has buttons to import or export preset files to other
-locations on the system; and a "Quit" button which quits the application entirely.
+locations on the system; a "Manage contours" button, which opens the same kind of modal for
+contours (delete, rename, import from TOML or CSV, export as TOML; contours have no edit
+window); and a "Quit" button which quits the application entirely.
 
 - Deleting a preset that is loaded or open in an edit window asks for confirmation, then
   unloads it and closes its edit window.
-- Importing a preset whose name already exists prompts to rename or replace.
+- Importing a preset or contour whose name already exists prompts to rename or replace.
 
 ### Edit window
 
@@ -359,11 +443,12 @@ window. (If the preset is not loaded in the current A/B list the toggle is graye
 the current state ("Active", "Inactive" or "Not loaded"), as does the main window's
 global toggle ("EQ active" or "EQ inactive"). Each toggle reserves the width of its
 longest label, so the layout doesn't shift when it changes. Underneath is a frequency
-response graph, showing both the cumulative response of this preset and the response of
-each individual filter, with separate L and R cumulative curves when they differ. Also
+response graph, showing the cumulative response of this preset, with separate L and R
+curves when they differ, and the response of the selected filter alone, shaded (and, more
+faintly, of the hovered one). Also
 corresponding to each filter is a dot representing the frequency and gain (for shelves, the
-dot sits at the full shelf gain, above or below the curve's midpoint). The dots and
-individual filter curves are color-coded. A filter keeps its color when the filters are
+dot sits at the full shelf gain, above or below the curve's midpoint). The dots and the
+filter curves are color-coded. A filter keeps its color when the filters are
 reordered or sorted; a new filter takes the first color not used in the preset. The first
 few filter colors avoid the hues of the L and R curves. Dots can be dragged (horizontally for frequency,
 vertically for gain) and selected (which has the effect of highlighting the corresponding
@@ -388,6 +473,17 @@ by default a stereo bell filter. Next to these buttons is an input box for the p
 tilt, in dB/oct, which scrolls like the filter fields. A nonzero tilt is drawn on the graph
 as a dashed line, and included in the cumulative curves.
 
+The 0 dB line is drawn bolder than the other grid lines, as the reference for dots' gains.
+Bell dots are circles; shelf dots are triangles with slightly rounded corners, pointing
+toward the shelved side (left for low shelves, right for high shelves), so filter types can
+be told apart without their curves. The edit window has the contour view switch too (see Main window).
+
+In contour view the edit window's graph is simplified to the result that is heard. The
+curves are the contour plus the combined response of every active preset in the current
+A/B list, with this preset always included in its live state, even if it isn't loaded or is
+inactive, so the graph follows the edits. The tilt line is not drawn. The selected filter's
+own curve and the dots are drawn as in normal view, against the 0 dB line, not the contour.
+
 ## Possible future work
 
 - Import of Equalizer APO / AutoEQ text.
@@ -396,6 +492,12 @@ as a dashed line, and included in the cumulative curves.
 - A perceptual loudness model for match-bypass mode.
 - Overlaying the other loaded presets' combined response in the edit window.
 - Curve presets (see below).
+- A contour's uncertainty drawn as a band around its curve, from the stored SDs. Flatiron's
+  SDs leave out each ear's overall level, so such a band would show the uncertainty of the
+  curve's shape, not of the balance between the ears.
+- Target curves and preference bounds drawn over a contour (preferred deviations from the
+  contour's own target, e.g. a preferred tilt or bass shelf), as on GraphWorks. Where usable
+  bounds would come from is an open question.
 
 ### Curve presets (deferred)
 

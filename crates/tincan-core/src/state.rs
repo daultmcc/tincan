@@ -1,6 +1,6 @@
 //! Persistent application state and standard locations (DESIGN.md, Storage, Persistence).
 
-use crate::preset::write_atomic;
+use crate::store::write_atomic;
 use crate::response::PreampMode;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -63,6 +63,10 @@ pub struct AppState {
     pub loaded_a: Vec<LoadedEntry>,
     /// Loaded presets of list B.
     pub loaded_b: Vec<LoadedEntry>,
+    /// Id of the selected contour.
+    pub contour: Option<String>,
+    /// Whether graphs show the contour plus the response (DESIGN.md, Contours).
+    pub contour_view: bool,
     pub main_window: Option<WindowSize>,
     pub edit_window: Option<WindowSize>,
 }
@@ -87,6 +91,10 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
 
 pub fn presets_dir() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("tincan/presets")
+}
+
+pub fn contours_dir() -> PathBuf {
+    xdg("XDG_DATA_HOME", ".local/share").join("tincan/contours")
 }
 
 pub fn state_file() -> PathBuf {
@@ -119,6 +127,8 @@ mod tests {
             ab: AbList::B,
             loaded_a: vec![LoadedEntry { id: "a".into(), active: false }],
             loaded_b: vec![LoadedEntry { id: "b".into(), active: true }],
+            contour: Some("sundara".into()),
+            contour_view: true,
             main_window: Some(WindowSize { width: 900, height: 700 }),
             edit_window: None,
         };

@@ -7,8 +7,12 @@ Item {
     id: root
 
     property var frequencies: []
-    // { same, left, right, filters: [curve per filter] (optional), tilt: curve (optional) }
+    // { same, left, right, filters: [curve per filter] (optional), tilt: curve (optional),
+    //   measured: [lo, hi] (optional) }. With `measured`, the curves include a contour, which
+    //   was only measured over that range; outside it they're drawn as an extension.
     property var curves: null
+    // How the extension beyond a contour's measured range is drawn: "dotted" or "dashed".
+    property string extensionStyle: "dotted"
     // Filters for the dots (editable mode only), and each one's color index.
     property var filters: []
     property var colors: []
@@ -74,8 +78,11 @@ Item {
         ctx.clip();
     }
 
-    function plotCurve(ctx, curve, color, lineWidth) {
+    // Stroke `curve`, or the part from index `from` to `to` (inclusive) if given.
+    function plotCurve(ctx, curve, color, lineWidth, from, to) {
         if (!curve || curve.length !== frequencies.length) return;
+        if (from === undefined) { from = 0; to = curve.length - 1; }
+        if (to - from < 1) return;
         ctx.strokeStyle = color;
         ctx.lineWidth = lineWidth;
         // Round joins, so wide strokes (such as halos) never spike out at a corner, as the
@@ -84,12 +91,12 @@ Item {
         // Quadratic segments between the midpoints of the polyline, with the points as control
         // points, so the path is smooth. Drawn as a polyline, with a join every few pixels, the
         // stroke's edges come out notched and speckled.
-        var n = curve.length;
         var xs = [], ys = [];
-        for (var i = 0; i < n; i++) {
+        for (var i = from; i <= to; i++) {
             xs.push(xOf(frequencies[i]));
             ys.push(yOf(clampOver(curve[i])));
         }
+        var n = xs.length;
         ctx.beginPath();
         ctx.moveTo(xs[0], ys[0]);
         for (var j = 1; j < n - 1; j++)
@@ -98,7 +105,20 @@ Item {
         ctx.stroke();
     }
 
+    // Indices of the first and last grid points inside the contour's measured range, or the
+    // whole grid without a contour.
+    function measuredIndices() {
+        var n = frequencies.length;
+        var m = curves ? curves.measured : null;
+        if (!m) return [0, n - 1];
+        var i0 = 0, i1 = n - 1;
+        while (i0 < n - 1 && frequencies[i0] < m[0]) i0++;
+        while (i1 > 0 && frequencies[i1] > m[1]) i1--;
+        return [i0, Math.max(i0, i1)];
+    }
+
     onCurvesChanged: { updateRange(); repaint(); }
+    onExtensionStyleChanged: repaint()
     onFiltersChanged: { updateRange(); repaint(); }
     onSelectedIndexChanged: repaint()
     onHighlightIndexChanged: repaint()
@@ -115,6 +135,28 @@ Item {
     function clampOver(g) { return Math.max(-range * 1.2, Math.min(range * 1.2, g)); }
 
     function colorOf(i) { return P.filterColor(colors[i] !== undefined ? colors[i] : i); }
+
+    // The outline of a filter's dot: a circle for bells, a triangle pointing toward the shelved
+    // side for shelves (left for low shelves, right for high), of about the same area, with
+    // slightly rounded corners.
+    function dotPath(ctx, type, x, y, r) {
+        ctx.beginPath();
+        if (type === "low_shelf" || type === "high_shelf") {
+            var dir = type === "low_shelf" ? -1 : 1;
+            var a = r * 1.6;
+            var pts = [[x + dir * a, y], [x - dir * a * 0.5, y - a * 0.87], [x - dir * a * 0.5, y + a * 0.87]];
+            var corner = r * 0.35;
+            // Start midway along the last side, then round each corner in turn.
+            ctx.moveTo((pts[2][0] + pts[0][0]) / 2, (pts[2][1] + pts[0][1]) / 2);
+            for (var i = 0; i < 3; i++) {
+                var p = pts[i], q = pts[(i + 1) % 3];
+                ctx.arcTo(p[0], p[1], q[0], q[1], corner);
+            }
+            ctx.closePath();
+        } else {
+            ctx.arc(x, y, r, 0, 2 * Math.PI);
+        }
+    }
 
     function dotAt(x, y) {
         var best = -1, bestD = 12;
@@ -166,7 +208,9 @@ Item {
             // Lines on multiples of the step, so 0 dB always has one.
             for (var g = -Math.floor(root.range / step) * step; g <= root.range; g += step) {
                 var y = Math.round(root.yOf(g)) + 0.5;
-                ctx.strokeStyle = g === 0 ? Qt.alpha(pal.text, 0.35) : gridColor;
+                // 0 dB is bolder: it's the reference for the dots' gains.
+                ctx.strokeStyle = g === 0 ? Qt.alpha(pal.text, 0.45) : gridColor;
+                ctx.lineWidth = g === 0 ? 2 : 1;
                 ctx.beginPath(); ctx.moveTo(root.leftMargin, y); ctx.lineTo(root.leftMargin + root.plotWidth, y); ctx.stroke();
                 ctx.fillStyle = labelColor;
                 ctx.fillText((g > 0 ? "+" : "") + g, root.leftMargin - 4, y + 3);
@@ -190,14 +234,16 @@ Item {
             root.clipToPlot(ctx);
             var c = root.curves;
             if (c) {
-                if (c.filters)
-                    for (var fi = 0; fi < c.filters.length; fi++) {
-                        var on = root.filters[fi] && root.filters[fi].enabled;
-                        var emphasis = fi === root.selectedIndex ? 2 : fi === root.highlightIndex ? 1 : 0;
-                        fill(c.filters[fi], Qt.alpha(root.colorOf(fi), on ? [0.1, 0.16, 0.22][emphasis] : 0.04));
-                        plot(c.filters[fi], Qt.alpha(root.colorOf(fi), on ? [0.5, 0.75, 0.9][emphasis] : 0.15),
-                             [1.25, 1.75, 2][emphasis]);
-                    }
+                // Only the hovered and selected filters' own responses are drawn, so the graph
+                // stays readable; the hovered one fainter, under the selected one.
+                function filterCurve(i, selected) {
+                    if (!c.filters || i < 0 || i >= c.filters.length) return;
+                    var on = root.filters[i] && root.filters[i].enabled;
+                    fill(c.filters[i], Qt.alpha(root.colorOf(i), on ? (selected ? 0.22 : 0.14) : 0.05));
+                    plot(c.filters[i], Qt.alpha(root.colorOf(i), on ? (selected ? 0.9 : 0.6) : 0.25), selected ? 2 : 1.75);
+                }
+                if (root.highlightIndex !== root.selectedIndex) filterCurve(root.highlightIndex, false);
+                filterCurve(root.selectedIndex, true);
                 if (c.tilt) {
                     ctx.setLineDash([5, 4]);
                     plot(c.tilt, Qt.alpha(pal.text, 0.55), 1.5);
@@ -252,12 +298,27 @@ Item {
             if (!c || (c.same && channel === 1)) return;
             var curve = channel === 0 ? c.left : c.right;
             var color = c.same ? root.palette.text : root.channelColors[channel];
+            // The measured part has a halo; the extension beyond a contour's measured range is
+            // drawn without one, dotted or dashed, so it reads as less certain and apart from
+            // the 0 dB line.
+            var m = root.measuredIndices(), last = curve.length - 1;
             ctx.save();
             root.clipToPlot(ctx);
             for (var k = haloSteps; k >= 1; k--)
                 root.plotCurve(ctx, curve, Qt.alpha(color, haloAlphas[k - 1]),
-                               lineWidth + 2 * haloReach * k / haloSteps);
-            root.plotCurve(ctx, curve, color, lineWidth);
+                               lineWidth + 2 * haloReach * k / haloSteps, m[0], m[1]);
+            root.plotCurve(ctx, curve, color, lineWidth, m[0], m[1]);
+            if (m[0] > 0 || m[1] < last) {
+                if (root.extensionStyle === "dashed") {
+                    ctx.setLineDash([2.4, 1.6]);  // in line widths
+                    ctx.lineCap = "butt";
+                } else {
+                    ctx.setLineDash([0.01, 2.2]);
+                    ctx.lineCap = "round";
+                }
+                root.plotCurve(ctx, curve, color, lineWidth, 0, m[0]);
+                root.plotCurve(ctx, curve, color, lineWidth, m[1], last);
+            }
             ctx.restore();
         }
     }
@@ -309,8 +370,7 @@ Item {
                         ctx.fillStyle = Qt.alpha(root.colorOf(di), 0.25);
                         ctx.fill();
                     }
-                    ctx.beginPath();
-                    ctx.arc(pos[0], pos[1], sel ? 8 : hov ? 7.5 : 6, 0, 2 * Math.PI);
+                    root.dotPath(ctx, flt.type, pos[0], pos[1], sel ? 8 : hov ? 7.5 : 6);
                     ctx.fillStyle = Qt.alpha(root.colorOf(di), flt.enabled ? 1 : 0.35);
                     ctx.fill();
                     ctx.lineWidth = sel ? 2.5 : 1;

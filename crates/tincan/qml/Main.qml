@@ -18,6 +18,7 @@ ApplicationWindow {
 
     property var loadedPresets: JSON.parse(app.loaded)
     property var allPresets: JSON.parse(app.presets)
+    property var contours: JSON.parse(app.contours || "[]")
     property var devices: JSON.parse(app.devices || "[]")
     // Open edit windows by preset id.
     property var editors: ({})
@@ -316,6 +317,31 @@ ApplicationWindow {
         anchors.margins: 8
         spacing: 8
 
+        // The contour to show under the response, and contour view (DESIGN.md, Contours).
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Label { text: "Contour" }
+            ComboBox {
+                id: contourBox
+                Layout.fillWidth: true
+                Layout.maximumWidth: 320
+                Layout.minimumWidth: 140
+                model: [{ id: "", name: "None" }].concat(main.contours)
+                textRole: "name"
+                currentIndex: {
+                    for (var i = 0; i < main.contours.length; i++)
+                        if (main.contours[i].id === app.contourId) return i + 1;
+                    return 0;
+                }
+                onActivated: (i) => app.selectContour(model[i].id)
+                ToolTip.visible: hovered && main.contours.length === 0
+                ToolTip.text: "No contours yet: import one with “Manage contours…”, or export one from Flatiron"
+            }
+            ContourViewSwitch { app: app }
+            Item { Layout.fillWidth: true }
+        }
+
         ResponseGraph {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -413,6 +439,10 @@ ApplicationWindow {
                 text: "Manage presets…"
                 onClicked: manageDialog.open()
             }
+            Button {
+                text: "Manage contours…"
+                onClicked: contourDialog.open()
+            }
             CheckBox {
                 text: "Move playing streams to TinCan"
                 checked: app.moveStreams
@@ -439,6 +469,12 @@ ApplicationWindow {
     ManageDialog {
         id: manageDialog
         app: app
+    }
+
+    ManageDialog {
+        id: contourDialog
+        app: app
+        kind: "contour"
     }
 
     Dialog {

@@ -9,11 +9,13 @@ use serde_json::{Value, json};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 use tincan_audio::{Backend, Config, Event};
+use tincan_core::contour::{Contour, ContourChanges, ContourLibrary, ContourStore};
 use tincan_core::filter::Filter;
 use tincan_core::preset::PresetStore;
 use tincan_core::response::{PreampMode, channel_response, filter_response, frequency_grid};
-use tincan_core::session::{DiskChanges, Session};
-use tincan_core::state::{AbList, AppState, WindowSize, presets_dir, state_file};
+use tincan_core::session::{DiskChanges, Session, SessionError};
+use tincan_core::state::{AbList, AppState, WindowSize, contours_dir, presets_dir, state_file};
+use tincan_core::store::{StoreError, Stored};
 use tincan_core::tilt::tilt_response;
 
 #[cxx_qt::bridge]
@@ -41,6 +43,12 @@ pub mod qobject {
         #[qproperty(QString, ab_list)]
         #[qproperty(QString, presets)]
         #[qproperty(QString, main_curves)]
+        /// JSON list of `{ id, name, selected }` for the stored contours.
+        #[qproperty(QString, contours)]
+        /// Id of the selected contour, or empty.
+        #[qproperty(QString, contour_id)]
+        /// Whether graphs show the selected contour plus the response (DESIGN.md, Contours).
+        #[qproperty(bool, contour_view)]
         #[qproperty(QString, frequencies)]
         #[qproperty(i32, sample_rate)]
         #[qproperty(bool, start_hidden)]
@@ -98,6 +106,22 @@ pub mod qobject {
         fn import_preset(self: Pin<&mut AppController>, path: &QString, name: &QString, replace: bool) -> QString;
         #[qinvokable]
         fn export_preset(self: Pin<&mut AppController>, id: &QString, path: &QString) -> bool;
+
+        /// Select a contour by id; an empty id selects none.
+        #[qinvokable]
+        fn select_contour(self: Pin<&mut AppController>, id: &QString);
+        #[qinvokable]
+        fn enable_contour_view(self: Pin<&mut AppController>, on: bool);
+        #[qinvokable]
+        fn rename_contour(self: Pin<&mut AppController>, id: &QString, name: &QString) -> QString;
+        #[qinvokable]
+        fn delete_contour(self: Pin<&mut AppController>, id: &QString) -> bool;
+        /// Import a contour from TinCan's format (`.toml`) or CSV (anything else). Returns as
+        /// `import_preset` does.
+        #[qinvokable]
+        fn import_contour(self: Pin<&mut AppController>, path: &QString, name: &QString, replace: bool) -> QString;
+        #[qinvokable]
+        fn export_contour(self: Pin<&mut AppController>, id: &QString, path: &QString) -> bool;
 
         /// Start editing. Emits `editorRequested` either way; QML focuses an existing window.
         #[qinvokable]
@@ -174,6 +198,7 @@ const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 struct Core {
     session: Session,
+    contours: ContourLibrary,
     backend: Option<Backend>,
     clip_until: Option<Instant>,
     last_disk_check: Instant,
@@ -195,6 +220,9 @@ pub struct AppControllerRust {
     ab_list: QString,
     presets: QString,
     main_curves: QString,
+    contours: QString,
+    contour_id: QString,
+    contour_view: bool,
     frequencies: QString,
     sample_rate: i32,
     start_hidden: bool,
@@ -257,7 +285,14 @@ impl AppController {
         let options = crate::OPTIONS.get().cloned().unwrap_or_default();
         let state_path = state_file();
         let state = AppState::read(&state_path);
+        // Create the folders up front, so other programs (Flatiron) can write into them before
+        // TinCan has saved anything. A failure shows up when saving into them.
+        for dir in [presets_dir(), contours_dir()] {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let (session, errors) = Session::new(PresetStore::new(presets_dir()), &state);
+        let (contours, contour_error) =
+            ContourLibrary::new(ContourStore::new(contours_dir()), state.contour.as_deref(), state.contour_view);
         let output = session.output_device.clone();
         let move_streams = options.move_streams || session.move_streams;
         let size = |w: Option<WindowSize>, d: (i32, i32)| w.map_or(d, |w| (w.width, w.height));
@@ -274,9 +309,12 @@ impl AppController {
         let grid: Vec<f64> = frequency_grid(PLOT_POINTS).into_iter().map(round2).collect();
         self.as_mut().set_frequencies(qs(json!(grid).to_string()));
         unsafe { self.as_mut().rust_mut().get_unchecked_mut() }.core =
-            Some(Core { session, backend: None, clip_until: None, last_disk_check: Instant::now(), state_path });
+            Some(Core { session, contours, backend: None, clip_until: None, last_disk_check: Instant::now(), state_path });
         for (id, e) in errors {
             self.as_mut().error(format!("Couldn't load preset \"{id}\": {e}"));
+        }
+        if let (Some(id), Some(e)) = (&state.contour, contour_error) {
+            self.as_mut().error(format!("Couldn't load contour \"{id}\": {e}"));
         }
 
         let thread = self.qt_thread();
@@ -345,7 +383,10 @@ impl AppController {
             self.as_mut().set_clipping(clipping);
         }
         if check_disk && let Some(changes) = self.as_mut().session_mut().check_disk() {
-            self.on_disk_changes(changes);
+            self.as_mut().on_disk_changes(changes);
+        }
+        if check_disk && let Some(changes) = self.as_mut().core_mut().contours.check_disk() {
+            self.on_contour_changes(changes);
         }
     }
 
@@ -391,6 +432,23 @@ impl AppController {
         }
     }
 
+    /// Follow contour files that other programs changed (DESIGN.md, Contours, Storage).
+    fn on_contour_changes(mut self: Pin<&mut Self>, changes: ContourChanges) {
+        if changes.reloaded || changes.removed.is_some() {
+            self.as_mut().contour_settings_changed();
+        } else {
+            self.as_mut().refresh_contours();
+        }
+        if let Some(name) = changes.removed {
+            self.as_mut().error(format!("\"{name}\" was deleted from the contours folder, so contour view is off."));
+        }
+        if let Some((name, e)) = changes.error {
+            self.error(format!(
+                "\"{name}\" changed on disk but couldn't be read, so the previous version is still shown: {e}"
+            ));
+        }
+    }
+
     /// Push the EQ to the backend and refresh the global display.
     fn apply(mut self: Pin<&mut Self>) {
         let core = self.as_mut().core_mut();
@@ -402,16 +460,64 @@ impl AppController {
         let headroom = s.headroom();
         let preamp = headroom.preamp_db(s.preamp_mode, s.manual_preamp_db);
         let excess = headroom.excess_db(preamp).unwrap_or(0.0);
-        let (filters, tilt) = (s.active_filters(), s.active_tilt());
-        let grid = frequency_grid(PLOT_POINTS);
-        let left = channel_response(&filters, tilt, 0, &grid, s.sample_rate());
-        let right = channel_response(&filters, tilt, 1, &grid, s.sample_rate());
-        let curves = json!({ "same": left == right, "left": curve(left), "right": curve(right) });
+        let curves = self.response_curves(&s.active_filters(), s.active_tilt());
         let bypass = s.bypass;
         self.as_mut().set_preamp_db(round2(preamp));
         self.as_mut().set_excess_db(round2(excess));
         self.as_mut().set_bypass(bypass);
         self.as_mut().set_main_curves(qs(curves.to_string()));
+        // In contour view every edit window shows everything heard, so all of them follow.
+        if self.core().contours.view() {
+            self.refresh_editors();
+        }
+    }
+
+    /// The combined response curves of `filters` and `tilt`, plus the contour in contour view
+    /// (DESIGN.md, Contours, Display), with its measured range as `measured`.
+    fn response_curves(&self, filters: &[Filter], tilt: f64) -> Value {
+        let grid = frequency_grid(PLOT_POINTS);
+        let rate = self.core().session.sample_rate();
+        let mut left = channel_response(filters, tilt, 0, &grid, rate);
+        let mut right = channel_response(filters, tilt, 1, &grid, rate);
+        let mut measured = Value::Null;
+        if let Some(contour) = self.core().contours.shown() {
+            let [cl, cr] = contour.display(&grid);
+            left.iter_mut().zip(cl).for_each(|(v, c)| *v += c);
+            right.iter_mut().zip(cr).for_each(|(v, c)| *v += c);
+            let (lo, hi) = contour.range();
+            measured = json!([lo, hi]);
+        }
+        json!({ "same": left == right, "left": curve(left), "right": curve(right), "measured": measured })
+    }
+
+    /// Ask every edit window to refresh.
+    fn refresh_editors(mut self: Pin<&mut Self>) {
+        let s = &self.core().session;
+        let ids: Vec<String> = s.open_ids().into_iter().filter(|id| s.is_editing(id)).collect();
+        for id in ids {
+            self.as_mut().preset_changed(qs(id));
+        }
+    }
+
+    fn refresh_contours(mut self: Pin<&mut Self>) {
+        let lib = &self.core().contours;
+        let selected = lib.selected().map(|(id, _)| id.to_string()).unwrap_or_default();
+        let (all, _) = lib.store().list();
+        let list: Vec<Value> =
+            all.iter().map(|(id, c)| json!({ "id": id, "name": c.name, "selected": *id == selected })).collect();
+        let view = lib.view();
+        self.as_mut().set_contours(qs(Value::from(list).to_string()));
+        self.as_mut().set_contour_id(qs(selected));
+        self.as_mut().set_contour_view(view);
+    }
+
+    /// After a change to the selected contour or contour view.
+    fn contour_settings_changed(mut self: Pin<&mut Self>) {
+        self.as_mut().refresh_contours();
+        self.as_mut().apply();
+        // Editors refresh in apply() only while contour view is on; it may just have turned off.
+        self.as_mut().refresh_editors();
+        self.persist();
     }
 
     fn refresh_lists(mut self: Pin<&mut Self>) {
@@ -447,10 +553,14 @@ impl AppController {
     fn refresh_all(mut self: Pin<&mut Self>) {
         self.as_mut().apply();
         self.as_mut().refresh_lists();
+        self.as_mut().refresh_contours();
     }
 
     fn persist(mut self: Pin<&mut Self>) {
         let mut state = self.core().session.state();
+        let contours = &self.core().contours;
+        state.contour = contours.selected().map(|(id, _)| id.to_string());
+        state.contour_view = contours.view();
         let size = |w: i32, h: i32| (w > 0 && h > 0).then_some(WindowSize { width: w, height: h });
         state.main_window = size(*self.main_width(), *self.main_height());
         state.edit_window = size(*self.edit_width(), *self.edit_height());
@@ -609,7 +719,7 @@ impl AppController {
                 self.as_mut().preset_changed(qs(&id));
                 json!({ "id": id })
             }
-            Err(tincan_core::session::SessionError::Preset(tincan_core::preset::PresetError::NameTaken(n))) => {
+            Err(SessionError::Preset(StoreError::NameTaken { name: n, .. })) => {
                 json!({ "nameTaken": n })
             }
             Err(e) => json!({ "error": e.to_string() }),
@@ -620,6 +730,79 @@ impl AppController {
     pub fn export_preset(self: Pin<&mut Self>, id: &QString, path: &QString) -> bool {
         let path = std::path::PathBuf::from(local_path(&path.to_string()));
         match self.core().session.store().export(&id.to_string(), &path) {
+            Ok(()) => true,
+            Err(e) => {
+                self.error(format!("Couldn't export: {e}"));
+                false
+            }
+        }
+    }
+
+    pub fn select_contour(mut self: Pin<&mut Self>, id: &QString) {
+        let id = id.to_string();
+        let id = (!id.is_empty()).then_some(id);
+        if let Err(e) = self.as_mut().core_mut().contours.select(id.as_deref()) {
+            self.as_mut().error(format!("Couldn't load contour: {e}"));
+        }
+        self.contour_settings_changed();
+    }
+
+    pub fn enable_contour_view(mut self: Pin<&mut Self>, on: bool) {
+        self.as_mut().core_mut().contours.set_view(on);
+        self.contour_settings_changed();
+    }
+
+    pub fn rename_contour(mut self: Pin<&mut Self>, id: &QString, name: &QString) -> QString {
+        match self.as_mut().core_mut().contours.rename(&id.to_string(), &name.to_string()) {
+            Ok(new_id) => {
+                self.contour_settings_changed();
+                qs(new_id)
+            }
+            Err(e) => {
+                self.error(e);
+                QString::default()
+            }
+        }
+    }
+
+    pub fn delete_contour(mut self: Pin<&mut Self>, id: &QString) -> bool {
+        match self.as_mut().core_mut().contours.delete(&id.to_string()) {
+            Ok(()) => {
+                self.contour_settings_changed();
+                true
+            }
+            Err(e) => {
+                self.error(e);
+                false
+            }
+        }
+    }
+
+    pub fn import_contour(mut self: Pin<&mut Self>, path: &QString, name: &QString, replace: bool) -> QString {
+        let path = std::path::PathBuf::from(local_path(&path.to_string()));
+        let name = name.to_string();
+        let name = (!name.trim().is_empty()).then_some(name);
+        let contour = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")) {
+            Contour::read(&path)
+        } else {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            std::fs::read_to_string(&path).map_err(StoreError::from).and_then(|text| Contour::from_csv(&text, &stem))
+        };
+        let result = contour.and_then(|c| self.as_mut().core_mut().contours.add(c, name.as_deref(), replace));
+        let reply = match result {
+            Ok(id) => {
+                self.as_mut().contour_settings_changed();
+                json!({ "id": id })
+            }
+            Err(StoreError::NameTaken { name: n, .. }) => json!({ "nameTaken": n }),
+            Err(e) => json!({ "error": e.to_string() }),
+        };
+        qs(reply.to_string())
+    }
+
+    pub fn export_contour(self: Pin<&mut Self>, id: &QString, path: &QString) -> bool {
+        let path = std::path::PathBuf::from(local_path(&path.to_string()));
+        match self.core().contours.store().export(&id.to_string(), &path) {
             Ok(()) => true,
             Err(e) => {
                 self.error(format!("Couldn't export: {e}"));
@@ -660,10 +843,22 @@ impl AppController {
         let tilt = s.live_tilt(&id);
         let grid = frequency_grid(PLOT_POINTS);
         let rate = s.sample_rate();
-        let left = channel_response(&filters, tilt, 0, &grid, rate);
-        let right = channel_response(&filters, tilt, 1, &grid, rate);
+        let contour_view = self.core().contours.view();
+        let mut curves = if contour_view {
+            // Contour view: what is heard with this preset on, and no tilt line (DESIGN.md,
+            // Edit window).
+            let (heard, heard_tilt) = s.heard_with(&id);
+            self.response_curves(&heard, heard_tilt)
+        } else {
+            let mut curves = self.response_curves(&filters, tilt);
+            if tilt != 0.0 {
+                curves["tilt"] = curve(tilt_response(tilt, &grid, rate));
+            }
+            curves
+        };
+        // Every filter's own response; the graph draws the selected one's.
         let individual: Vec<Value> = filters.iter().map(|f| curve(filter_response(f, &grid, rate))).collect();
-        let tilt_curve = if tilt == 0.0 { Value::Null } else { curve(tilt_response(tilt, &grid, rate)) };
+        curves["filters"] = individual.into();
         let state = json!({
             "id": id,
             "name": s.name(&id).unwrap_or(&id),
@@ -674,13 +869,7 @@ impl AppController {
             "tilt": tilt,
             "filters": filters,
             "colors": colors,
-            "curves": {
-                "same": left == right,
-                "left": curve(left),
-                "right": curve(right),
-                "filters": individual,
-                "tilt": tilt_curve,
-            },
+            "curves": curves,
         });
         qs(state.to_string())
     }
